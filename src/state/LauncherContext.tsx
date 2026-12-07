@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "@/lib/api";
-import { findUpdate } from "@/lib/updates";
+import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
 import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, Instance, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
@@ -26,6 +26,16 @@ type LauncherContextValue = {
   logs: GameLog[];
   toasts: Toast[];
   crashReports: Record<string, CrashReport>;
+  availableUpdate?: UpdateInfo;
+  updatePrompt: boolean;
+  updatePhase: "idle" | "downloading" | "installing";
+  updateProgress?: number;
+  updateStatus: string;
+  checkUpdates: (manual?: boolean) => Promise<UpdateInfo | undefined>;
+  installUpdate: () => Promise<void>;
+  openUpdatePrompt: () => void;
+  dismissUpdatePrompt: () => void;
+  skipAvailableUpdate: () => void;
   diagnoseCrash: (instanceId: string) => Promise<void>;
   setActiveAccountId: (id: string) => void;
   setActiveInstanceId: (id: string) => void;
@@ -57,7 +67,13 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [logs, setLogs] = useState<GameLog[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [crashReports, setCrashReports] = useState<Record<string, CrashReport>>({});
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
+  const [updatePrompt, setUpdatePrompt] = useState(false);
+  const [updatePhase, setUpdatePhase] = useState<"idle" | "downloading" | "installing">("idle");
+  const [updateProgress, setUpdateProgress] = useState<number>();
+  const [updateStatus, setUpdateStatus] = useState("");
   const updateChecked = useRef(false);
+  const updateRef = useRef<Awaited<ReturnType<typeof findUpdate>> | null>(null);
   const instancesRef = useRef<Instance[]>([]);
   const stoppingRef = useRef(new Set<string>());
 
@@ -67,6 +83,83 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     setToasts((items) => [...items.slice(-3), { id, message, kind }]);
     window.setTimeout(() => dismissToast(id), kind === "error" ? 9000 : 4500);
   }, [dismissToast]);
+
+  const checkUpdates = useCallback(async (manual = false): Promise<UpdateInfo | undefined> => {
+    if (manual) setUpdateStatus("Recherche d’une mise à jour…");
+    let update: Awaited<ReturnType<typeof findUpdate>> = null;
+    try {
+      update = await findUpdate();
+    } catch (error) {
+      const message = errorMessage(error);
+      setUpdateStatus(`Vérification impossible : ${message}`);
+      if (manual) notify(message, "error");
+      return undefined;
+    }
+    if (!update) {
+      setAvailableUpdate(undefined);
+      setUpdateStatus("Vous utilisez la dernière version disponible.");
+      return undefined;
+    }
+    const info = updateInfo(update);
+    if (!manual && info.version === skippedUpdateVersion()) {
+      setUpdateStatus(`Version ${info.version} ignorée.`);
+      void update.close().catch(() => undefined);
+      return undefined;
+    }
+    const previous = updateRef.current;
+    if (previous && previous.version !== info.version) void previous.close().catch(() => undefined);
+    updateRef.current = update;
+    setAvailableUpdate(info);
+    setUpdatePhase("idle");
+    setUpdateProgress(undefined);
+    setUpdatePrompt(true);
+    setUpdateStatus(`Version ${info.version} disponible.`);
+    return info;
+  }, [notify]);
+
+  const installUpdate = useCallback(async () => {
+    const update = updateRef.current;
+    if (!update) return;
+    setUpdatePhase("downloading");
+    setUpdateProgress(0);
+    let downloaded = 0;
+    let total = 0;
+    try {
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+          setUpdateProgress(0);
+          return;
+        }
+        if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) setUpdateProgress(Math.min(100, downloaded / total * 100));
+          return;
+        }
+        setUpdatePhase("installing");
+        setUpdateProgress(100);
+      });
+      notify("Mise à jour installée. XalLauncher va redémarrer.", "success");
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    }
+    setUpdatePhase("idle");
+  }, [notify]);
+
+  const openUpdatePrompt = useCallback(() => { if (updateRef.current) setUpdatePrompt(true); }, []);
+  const dismissUpdatePrompt = useCallback(() => { setUpdatePrompt(false); setUpdatePhase("idle"); setUpdateProgress(undefined); }, []);
+  const skipAvailableUpdate = useCallback(() => {
+    const info = availableUpdate;
+    if (info) skipUpdateVersion(info.version);
+    setUpdatePrompt(false);
+    setAvailableUpdate(undefined);
+    setUpdatePhase("idle");
+    setUpdateProgress(undefined);
+    const update = updateRef.current;
+    updateRef.current = null;
+    void update?.close().catch(() => undefined);
+    if (info) notify(`Version ${info.version} ignorée`, "info");
+  }, [availableUpdate, notify]);
 
   const refreshAccounts = useCallback(async () => setAccounts(await api.accounts()), []);
   const refreshInstances = useCallback(async () => setInstances(await api.instances()), []);
@@ -132,10 +225,10 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready || !settings.autoUpdate || updateChecked.current) return;
     updateChecked.current = true;
-    void findUpdate().then((update) => {
-      if (update) notify(`XalLauncher ${update.version} est disponible dans les paramètres`, "info");
-    }).catch(() => undefined);
-  }, [ready, settings.autoUpdate, notify]);
+    void checkUpdates();
+    const timer = window.setInterval(() => { void checkUpdates(); }, 4 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [ready, settings.autoUpdate, checkUpdates]);
 
   const setActiveAccountId = useCallback((id: string) => { localStorage.setItem("xal-account", id); setActiveAccount(id); }, []);
   const setActiveInstanceId = useCallback((id: string) => { localStorage.setItem("xal-instance", id); setActiveInstance(id); }, []);
@@ -168,8 +261,11 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, diagnoseCrash,
     setActiveAccountId, setActiveInstanceId, setSettings, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame,
     perform, notify, dismissToast, clearDeviceCode: () => setDeviceCode(undefined),
+    availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus,
+    checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate,
   }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, diagnoseCrash,
-    setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast]);
+    setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast,
+    availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus, checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate]);
 
   return <LauncherContext.Provider value={value}>{children}</LauncherContext.Provider>;
 }

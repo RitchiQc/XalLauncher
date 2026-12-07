@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { Box, ChevronDown, CloudDownload, Home, Library, Server, Settings, UserRound } from "lucide-react";
+import { Box, ChevronDown, CloudDownload, Download, Home, Library, Server, Settings, UserRound } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { PlayerHead } from "@/components/PlayerHead";
 import { StorageSetupDialog } from "@/components/StorageSetupDialog";
+import { UpdateDialog } from "@/components/UpdateDialog";
 import { LoadingScreen, ProgressBar, Toasts } from "@/components/UI";
 import { api } from "@/lib/api";
 import { loaderLabels } from "@/lib/format";
@@ -26,7 +27,7 @@ const navigation = [
 const titles: Record<string, string> = { "/": "Vue d’ensemble", "/instances": "Bibliothèque", "/servers": "Serveurs multijoueurs", "/accounts": "Profils Minecraft", "/settings": "Préférences" };
 
 export default function App() {
-  const { ready, accounts, activeAccount, activeAccountId, setActiveAccountId, activeInstance, instances, activeInstanceId, setActiveInstanceId, progress } = useLauncher();
+  const { ready, accounts, activeAccount, activeAccountId, setActiveAccountId, activeInstance, instances, activeInstanceId, setActiveInstanceId, progress, availableUpdate, openUpdatePrompt } = useLauncher();
   const location = useLocation();
   const navigate = useNavigate();
   const [storageInfo, setStorageInfo] = useState<StorageInfo>();
@@ -43,6 +44,7 @@ export default function App() {
       <div className="sidebar-bottom">
         {progress ? <div className="download-widget"><CloudDownload size={17} /><div><strong>{progress.label}</strong><ProgressBar value={progress.total ? progress.current / progress.total * 100 : 0} /></div></div> : null}
         {activeInstance ? <button className="sidebar-instance" onClick={() => navigate(`/instances/${activeInstance.id}`)}><span className="instance-dot" style={{ background: activeInstance.color }}><Box size={17} /></span><span><strong>{activeInstance.name}</strong><small>{loaderLabels[activeInstance.loader]} · {activeInstance.versionId}</small></span><ChevronDown size={15} /></button> : null}
+        {availableUpdate ? <button className="sidebar-update" onClick={openUpdatePrompt} title={`Mise à jour ${availableUpdate.version} disponible`}><Download size={17} /><span>Mise à jour {availableUpdate.version}</span></button> : null}
         <NavLink to="/settings" className={({ isActive }) => `settings-link ${isActive ? "active" : ""}`}><Settings size={19} /><span>Paramètres</span></NavLink>
         <div className="sidebar-account">{accounts.length ? <>{activeAccount ? <PlayerHead skinUrl={activeAccount.skinUrl} uuid={activeAccount.id} name={activeAccount.name} size={31} /> : null}<select aria-label="Compte actif" value={activeAccountId} onChange={(event) => setActiveAccountId(event.target.value)}>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><ChevronDown size={14} /></> : <button onClick={() => navigate("/accounts")}><UserRound size={18} /><span>Se connecter</span></button>}</div>
       </div>
@@ -51,6 +53,7 @@ export default function App() {
       <main className="content"><Routes><Route path="/" element={<HomePage />} /><Route path="/instances" element={<InstancesPage />} /><Route path="/instances/:id" element={<InstanceDetailsPage />} /><Route path="/explore" element={<Navigate to="/instances" replace />} /><Route path="/servers" element={<ServersPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/settings" element={<SettingsPage />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></main>
     </div>
     <Toasts />
+    <UpdateDialog />
     {storageInfo ? <StorageSetupDialog info={storageInfo} onClose={() => setStorageInfo(undefined)} /> : null}
   </div>;
 }

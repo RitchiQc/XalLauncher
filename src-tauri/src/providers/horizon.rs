@@ -1,8 +1,8 @@
+use crate::content_meta::ContentMetadata;
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::ensure_success;
 use crate::models::{ContentEntry, Instance, Loader, ProgressEvent, ProjectHit};
-use crate::content_meta::ContentMetadata;
 use crate::providers::modrinth::ModrinthVersion;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::Path;
 use tauri::{AppHandle, Emitter};
 
-const INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
+const INDEX_URL: &str = "https://dl.playhorizon.dev/mods/index.json";
 const INDEX_MAX: usize = 16 * 1024 * 1024;
 const INDEX_FRESH_SECONDS: u64 = 600;
 const MOD_API: &str = "0.2";
@@ -19,10 +19,8 @@ const SHADER_APIS: [&str; 2] = ["0.1", "0.2"];
 const MODPACK_FORMAT: &str = "1";
 const NATIVE_DIR: &str = "horizon-native-mods";
 const NATIVE_MANIFEST_MAX: u64 = 256 * 1024;
-const DOWNLOAD_HOSTS: [&str; 2] = [
-    "https://github.com/horizon-rust/horizon-mods/releases/download/",
-    "https://github.com/ludovic111/horizon-mods/releases/download/",
-];
+const DOWNLOAD_HOSTS: [&str; 1] = ["https://dl.playhorizon.dev/mods/files/"];
+const MIRROR_PAGES: &str = "https://dl.playhorizon.dev/mods/pages/icons/";
 
 #[derive(Debug, Deserialize)]
 struct Index {
@@ -101,6 +99,41 @@ struct Revoked {
 }
 
 #[derive(Debug, Deserialize)]
+struct MirrorIndex {
+    #[serde(default)]
+    skipped_revoked: Vec<String>,
+    #[serde(default)]
+    mods: Vec<MirrorMod>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MirrorMod {
+    id: String,
+    name: String,
+    kind: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    authors: Vec<String>,
+    #[serde(default)]
+    categories: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    published: String,
+    #[serde(default)]
+    game: String,
+    #[serde(default)]
+    file: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct PackManifest {
     format: u32,
     id: String,
@@ -148,10 +181,17 @@ async fn load_index(state: &crate::AppState) -> Result<Index> {
 }
 
 fn read_index(path: &Path) -> Result<Index> {
-    let bytes = fs::read(path)?;
-    let index: Index = serde_json::from_slice(&bytes)?;
-    validate_schema(&index)?;
-    Ok(index)
+    parse_registry(&fs::read(path)?)
+}
+
+fn parse_registry(bytes: &[u8]) -> Result<Index> {
+    if let Ok(index) = serde_json::from_slice::<Index>(bytes) {
+        if validate_schema(&index).is_ok() {
+            return Ok(index);
+        }
+    }
+    let mirror: MirrorIndex = serde_json::from_slice(bytes)?;
+    mirror_index(mirror)
 }
 
 async fn fetch_index(client: &reqwest::Client, cache: &Path) -> Result<Index> {
@@ -171,8 +211,7 @@ async fn fetch_index(client: &reqwest::Client, cache: &Path) -> Result<Index> {
             "Le registre Horizon est anormalement volumineux",
         ));
     }
-    let index: Index = serde_json::from_slice(&bytes)?;
-    validate_schema(&index)?;
+    let index = parse_registry(&bytes)?;
     if let Some(parent) = cache.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -188,6 +227,74 @@ fn validate_schema(index: &Index) -> Result<()> {
         "Registre Horizon schéma {} non pris en charge : mettez XalLauncher à jour",
         index.schema
     )))
+}
+
+fn mirror_api(kind: &str) -> Option<&'static str> {
+    match kind {
+        "mod" => Some(MOD_API),
+        "shader" | "shaderpack" => Some("0.2"),
+        "resourcepack" => Some("0.1"),
+        "modpack" => Some(MODPACK_FORMAT),
+        "native-mod" => Some("native-1"),
+        _ => None,
+    }
+}
+
+fn mirror_index(mirror: MirrorIndex) -> Result<Index> {
+    let mut projects = Vec::with_capacity(mirror.mods.len());
+    for module in mirror.mods {
+        let Some(kind) = browser_kind(&module.kind) else {
+            continue;
+        };
+        if module.file.is_empty() || module.version.is_empty() || module.game.is_empty() {
+            continue;
+        }
+        let Some(api) = mirror_api(&module.kind) else {
+            continue;
+        };
+        let file = File {
+            name: module.file.clone(),
+            url: format!("{}{}", DOWNLOAD_HOSTS[0], module.file),
+            size: module.size,
+            sha256: module.sha256.clone(),
+        };
+        let version = Version {
+            version: module.version.clone(),
+            published: module.published.clone(),
+            api: Some(api.to_string()),
+            game: module.game.clone(),
+            broken_on: None,
+            file,
+        };
+        let icon = (!module.id.is_empty()).then(|| format!("{MIRROR_PAGES}{}.png", module.id));
+        projects.push(Project {
+            id: module.id,
+            kind: kind.to_string(),
+            name: module.name,
+            summary: module.summary,
+            authors: module.authors,
+            icon,
+            categories: module.categories,
+            tags: module.tags,
+            versions: vec![version],
+            downloads: 0,
+            stars: 0,
+        });
+    }
+    if projects.is_empty() {
+        return Err(AppError::new(
+            "Le registre Horizon du miroir ne contient aucun contenu compatible",
+        ));
+    }
+    Ok(Index {
+        schema: 1,
+        projects,
+        revoked: mirror
+            .skipped_revoked
+            .into_iter()
+            .map(|id| Revoked { id, sha256: None })
+            .collect(),
+    })
 }
 
 fn browser_kind(kind: &str) -> Option<&'static str> {
@@ -353,13 +460,18 @@ pub async fn search_horizon(
         ));
     }
     hits.sort_by(|left, right| match sort {
-        "downloads" => right.2.downloads.cmp(&left.2.downloads),
-        "follows" => right.2.follows.cmp(&left.2.follows),
+        "downloads" => right
+            .2
+            .downloads
+            .cmp(&left.2.downloads)
+            .then_with(|| right.1.cmp(&left.1)),
+        "follows" => right
+            .2
+            .follows
+            .cmp(&left.2.follows)
+            .then_with(|| right.1.cmp(&left.1)),
         "newest" | "updated" => right.1.cmp(&left.1),
-        _ => left
-            .0
-            .cmp(&right.0)
-            .then_with(|| right.2.downloads.cmp(&left.2.downloads)),
+        _ => left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)),
     });
     let offset = offset.unwrap_or(0) as usize;
     Ok(hits
@@ -591,12 +703,18 @@ fn horizon_download_authorized(url: &str) -> bool {
 fn validate_native_manifest(text: &str, project_id: &str, version: &Version) -> Result<()> {
     let manifest: NativeManifest = toml::from_str(text)
         .map_err(|error| AppError::new(format!("Manifeste natif Horizon invalide : {error}")))?;
-    let pins = version
-        .api
-        .as_deref()
-        .and_then(|api| api.strip_prefix("native-1/"))
-        .and_then(|rest| rest.split_once('/'))
-        .filter(|(horizon, mixins)| !horizon.is_empty() && !mixins.is_empty());
+    // Le registre du miroir ne publie pas les épingles du SDK : dans ce cas on valide
+    // l'identité du paquet, sans exiger les commits horizon/mixins.
+    let api = version.api.as_deref().unwrap_or_default();
+    let pins_match = match api.strip_prefix("native-1/") {
+        Some(rest) => rest
+            .split_once('/')
+            .filter(|(horizon, mixins)| !horizon.is_empty() && !mixins.is_empty())
+            .is_some_and(|(horizon, mixins)| {
+                manifest.native.horizon == horizon && manifest.native.mixins == mixins
+            }),
+        None => api == "native-1",
+    };
     let valid = manifest.id == project_id
         && manifest.version == version.version
         && manifest.native.game == crate::horizon::HORIZON_MINECRAFT
@@ -604,9 +722,7 @@ fn validate_native_manifest(text: &str, project_id: &str, version: &Version) -> 
             .api
             .as_deref()
             .is_none_or(|api| api_line(api, MOD_API))
-        && pins.is_some_and(|(horizon, mixins)| {
-            manifest.native.horizon == horizon && manifest.native.mixins == mixins
-        });
+        && pins_match;
     if !valid {
         return Err(AppError::new(
             "Le manifeste du paquet natif Horizon ne correspond pas au registre",
@@ -1043,7 +1159,8 @@ async fn install_pack_files(
                 set_mod_enabled(&game_dir, &project.id, false)?;
             }
         } else {
-            install_pack_content(project, version, instance_dir, requirement.on, state, app).await?;
+            install_pack_content(project, version, instance_dir, requirement.on, state, app)
+                .await?;
         }
         let _ = app.emit(
             "download-progress",
@@ -1237,11 +1354,66 @@ pub async fn install_horizon_modpack(
 mod tests {
     use super::{
         browser_kind, horizon_download_authorized, legacy_native_name, mod_enabled,
-        native_package_name, override_allowed, pack_requirement, set_mod_enabled,
+        native_package_name, override_allowed, pack_requirement, parse_registry, set_mod_enabled,
         validate_native_manifest, version_compatible, version_revoked, File, Index, PackManifest,
         PackMod, Project, Revoked, Version,
     };
     use std::collections::HashSet;
+
+    #[test]
+    fn converts_the_mirror_registry_into_projects() {
+        let sha = "a".repeat(64);
+        let json = serde_json::json!({
+            "generated_at": "2026-11-29 19:41 UTC",
+            "count": 2,
+            "skipped_revoked": ["twilightforest"],
+            "mods": [
+                {
+                    "id": "zoom", "name": "Zoom", "kind": "mod", "summary": "Zoom",
+                    "authors": ["Horizon"], "categories": [], "tags": [],
+                    "version": "3.0.3", "published": "2026-11-20", "game": "26.3",
+                    "file": "zoom-3.0.3.hmod", "sha256": sha.clone(), "size": 2880581u64
+                },
+                {
+                    "id": "skins_3d", "name": "3D Skins", "kind": "native-mod", "summary": "",
+                    "authors": [], "categories": [], "tags": [],
+                    "version": "2.0.1", "published": "2026-11-20", "game": "26.3",
+                    "file": "skins_3d-2.0.1.hmod", "sha256": sha.clone(), "size": 16512u64
+                }
+            ]
+        });
+        let index = parse_registry(json.to_string().as_bytes()).unwrap();
+        assert_eq!(index.projects.len(), 2);
+        let zoom = index
+            .projects
+            .iter()
+            .find(|item| item.id == "zoom")
+            .unwrap();
+        assert_eq!(zoom.versions.len(), 1);
+        assert_eq!(zoom.versions[0].api.as_deref(), Some("0.2"));
+        assert_eq!(zoom.versions[0].file.size, 2880581);
+        assert_eq!(
+            zoom.icon.as_deref(),
+            Some("https://dl.playhorizon.dev/mods/pages/icons/zoom.png")
+        );
+        assert!(horizon_download_authorized(&zoom.versions[0].file.url));
+        let native = index
+            .projects
+            .iter()
+            .find(|item| item.id == "skins_3d")
+            .unwrap();
+        assert!(version_compatible("native-mod", &native.versions[0]));
+        assert_eq!(index.revoked.len(), 1);
+        assert_eq!(index.revoked[0].id, "twilightforest");
+    }
+
+    #[test]
+    fn accepts_a_native_package_without_registry_pins() {
+        let text = "id = \"zoom\"\nversion = \"1.0.0\"\napi = \"0.2\"\n\n[native]\ngame = \"26.3\"\nhorizon = \"abc\"\nmixins = \"def\"\n";
+        let unpinned = version("26.3", "native-1", &"a".repeat(64));
+        assert!(validate_native_manifest(text, "zoom", &unpinned).is_ok());
+        assert!(validate_native_manifest(text, "other", &unpinned).is_err());
+    }
 
     fn version(game: &str, api: &str, sha256: &str) -> Version {
         Version {
@@ -1252,8 +1424,7 @@ mod tests {
             broken_on: None,
             file: File {
                 name: "mod.hmod".into(),
-                url: "https://github.com/horizon-rust/horizon-mods/releases/download/x/mod.hmod"
-                    .into(),
+                url: "https://dl.playhorizon.dev/mods/files/mod.hmod".into(),
                 size: 1,
                 sha256: sha256.into(),
             },
@@ -1430,6 +1601,9 @@ mod tests {
         assert!(legacy_native_name("zoom.hnmod.disabled"));
         assert!(!legacy_native_name("zoom.hmod"));
         assert!(horizon_download_authorized(
+            "https://dl.playhorizon.dev/mods/files/zoom.hmod"
+        ));
+        assert!(!horizon_download_authorized(
             "https://github.com/horizon-rust/horizon-mods/releases/download/x/zoom.hmod"
         ));
         assert!(!horizon_download_authorized(

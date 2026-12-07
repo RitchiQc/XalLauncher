@@ -318,4 +318,30 @@ describe("ProjectBrowser", () => {
     expect(screen.getByRole("button", { name: "Version installée" })).toBeDisabled();
     expect(mocks.installCurseforgeProject).not.toHaveBeenCalled();
   });
+
+  it("conserve la liste pendant l'installation", async () => {
+    renderBrowser(<ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Installer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Installer cette version" }));
+
+    await waitFor(() => expect(mocks.onContentInstalled).toHaveBeenCalledOnce());
+    expect(screen.getByText("Sodium")).toBeInTheDocument();
+    expect(document.querySelectorAll(".skeleton")).toHaveLength(0);
+  });
+
+  it("propose de remonter en haut une fois la liste défilée", async () => {
+    const { container } = render(<MemoryRouter><div className="content"><ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} /></div></MemoryRouter>);
+    await screen.findByText("Sodium");
+    const scroller = container.querySelector(".content") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    const scrollTo = vi.fn();
+    Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollTo });
+
+    top = 640;
+    fireEvent.scroll(scroller);
+    const button = await screen.findByRole("button", { name: "Remonter en haut" });
+    fireEvent.click(button);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: expect.any(String) });
+  });
 });

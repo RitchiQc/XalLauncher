@@ -1,6 +1,6 @@
 export type Loader = "vanilla" | "fabric" | "quilt" | "forge" | "neoforge" | "horizon";
 export type LoginMode = "device" | "browser";
-export type ContentKind = "mod" | "native-mod" | "resourcepack" | "shader" | "world";
+export type ContentKind = "mod" | "native-mod" | "resourcepack" | "shader" | "world" | "screenshot";
 export type Theme = "dark" | "light" | "space";
 export type SearchIndex = "relevance" | "downloads" | "follows" | "newest" | "updated";
 export type ContentProvider = "modrinth" | "horizon" | "curseforge";

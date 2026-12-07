@@ -14,7 +14,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Vérification de la possession de Minecraft: Java Edition.
 - Plusieurs comptes, changement de compte actif et renouvellement de session.
 - Jetons conservés dans le **Coffre d’identification Windows** (backend `windows-native` de `keyring`, secret découpé en segments pour respecter la limite de 2 560 octets par entrée), jamais dans `settings.json`.
-- Profil, skin avec aperçu 3D **orienté dos par défaut** pour mettre la cape en valeur, tout en restant tournable à la souris. Liste des capes possédées, activation et masquage d’une cape officielle. Les textures officielles sont forcées en HTTPS pour que l’aperçu 3D et les capes se chargent réellement.
+- Profil, skin avec aperçu 3D **orienté dos par défaut** pour mettre la cape en valeur, tout en restant tournable à la souris. Bascule **Cape / Élytre** dans l’aperçu pour voir le même emblème sur les ailes, et **aperçu au survol** d’une cape possédée (sans l’appliquer au profil). Liste des capes possédées, activation et masquage d’une cape officielle. Les textures officielles sont forcées en HTTPS pour que l’aperçu 3D et les capes se chargent réellement.
 - Têtes de joueur dessinées directement depuis la texture officielle du skin (visage + chapeau), sans dépendre de Crafatar ou mc-heads. Le cadrage est calculé sur les dimensions réelles de la texture (64×32, 64×64 et skins HD), jamais sur une taille supposée.
 - Si la texture officielle est indisponible, repli sur mc-heads puis Crafatar, et enfin sur une vignette à l’initiale du pseudo : plus jamais de carré noir.
 - Vignettes de capes découpées sur la **face extérieure réelle** de la texture (colonnes 1-10, lignes 1-16), en 64×32 comme en legacy 22×17, avec mise à l’échelle calculée sur les dimensions de l’image.
@@ -42,14 +42,14 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 
 ### Horizon (moteur natif Rust)
 
-- Instance **Horizon** dédiée à **Minecraft Java Edition 26.3**, avec builds **Nightly** récupérés depuis les Releases officielles `horizon-rust/horizon`.
+- Instance **Horizon** dédiée à **Minecraft Java Edition 26.3**. La source officielle est le dépôt GitLab `horizon-rust/horizon` ; les builds **Nightly** sont téléchargés depuis le miroir officiel `https://dl.playhorizon.dev` (`releases.json` et `catalog.json`), avec cache local et relecture hors-ligne.
 - Archive Windows vérifiée par **SHA-256** contre `SHA256SUMS`, puis extraction complète (`horizon-client`, `horizon-prepare`, `research-lock.json`, `exporters/`).
 - Préparation des ressources à partir de la copie Minecraft 26.3 possédée par le joueur : client, bibliothèques Maven, assets et `server.jar` téléchargé depuis le manifeste Mojang, avec vérification des empreintes.
 - Le manifeste `26.3.json` est conservé **octet pour octet** (jamais resérialisé), puis son SHA-1 est comparé à `research-lock.json` ; si Mojang republie un fichier non accepté, XalLauncher utilise automatiquement le manifeste épinglé fourni par Horizon.
 - **JDK 25 Temurin** dédié à `horizon-prepare` (`runtimes/jdk-25`), séparé du JRE utilisé par les instances Minecraft classiques. Aucun Java n’est utilisé pour exécuter Horizon.
 - Lancement natif avec `--resources`, `--game-dir`, `--home`, résolution, plein écran et serveur de démarrage ; le jeton Minecraft est transmis par **stdin** (`--session-stdin`), jamais en ligne de commande.
 - `horizon-prepare --check` est exécuté avant chaque partie ; une préparation incomplète est refaite automatiquement.
-- Marché **Horizon** intégré aux onglets Mods / Mods natifs / Resource packs / Shaders d’une instance Horizon : registre `https://horizon-rust.github.io/horizon-mods/index.json`, filtrage Minecraft 26.3 et des lignes d’API servies par le build (mods 0.2, shaders 0.1 et 0.2), installation vérifiée par SHA-256 et taille.
+- Marché **Horizon** intégré aux onglets Mods / Mods natifs / Resource packs / Shaders d’une instance Horizon : registre `https://dl.playhorizon.dev/mods/index.json` (copie officielle du catalogue `horizon-rust/horizon-mods`), filtrage Minecraft 26.3, installation vérifiée par SHA-256 et taille ; les fichiers proviennent de `https://dl.playhorizon.dev/mods/files/`.
 - Mods `.hmod` installés dans `horizon-mods/` et activés dans `horizon-mods.txt` (`mod.<id>:true`) ; mods natifs `.hmod` (`kind = "native-mod"`) stockés en paquets source dans `horizon-native-mods/<id>.hmod` et activés de la même façon ; resource packs dans `resourcepacks/`, shaders `.hshader` ou `.zip` dans `shaderpacks/`.
 - **Serveur officiel Horizon masqué par défaut** : XalLauncher écrit `horizon_official_server.txt` avec l’adresse `play.playhorizon.dev` avant chaque lancement, ce qui empêche Horizon d’ajouter son SMP « Horizon Official » à `servers.dat`. Les entrées déjà présentes sont retirées avec sauvegarde `servers.dat.xal-backup` ; les serveurs du joueur sont conservés. Une option dans `Paramètres > Horizon` permet de réafficher ce serveur.
 
@@ -60,7 +60,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Les mods natifs Horizon sont installés en **paquets source `.hmod`** et marqués « build requis » : ils ne sont pas compilés par XalLauncher et ne se chargent pas tant qu’un build natif Horizon n’a pas été produit par le launcher officiel. Les anciens `.hnmod` (fichiers ou dossiers extraits) sont détectés comme « ancien format — incompatible », ne sont jamais supprimés automatiquement et peuvent être remplacés depuis le marché ou supprimés.
 - Recherche de modpacks **Modrinth, CurseForge et Horizon** depuis la Bibliothèque, avec création automatique d’une nouvelle instance isolée.
 - Scroll infini dans les explorateurs (24 résultats par page, chargement automatique) et tri par pertinence, téléchargements, popularité, nouveautés ou dernière mise à jour.
-- L’explorateur reste ouvert sur la page « Ajouter » après une installation, pour enchaîner plusieurs contenus sans revenir à la liste.
+- L’explorateur reste ouvert sur la page « Ajouter » après une installation, pour enchaîner plusieurs contenus sans revenir à la liste. La position de défilement est conservée et un bouton **Remonter en haut** apparaît dès que l’on fait défiler les résultats.
 - Filtrage par version de Minecraft et modloader, avec choix de la publication exacte à installer, y compris une version plus ancienne.
 - Installation des dépendances obligatoires CurseForge et Modrinth, respect de leurs éventuelles versions imposées et remplacement des anciennes versions d’un projet.
 - Identification des contenus et versions déjà installés dans l’explorateur, sans téléchargement redondant, y compris lorsqu’un projet a été installé depuis l’autre plateforme (détection croisée par empreinte CurseForge et SHA-1 Modrinth).
@@ -70,7 +70,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Import de contenus locaux **par lot** : plusieurs `.jar` ou `.zip` à la fois, ou glisser-déposer dans l’onglet Mods / Resource packs / Shaders.
 - Activation/désactivation et suppression de contenus locaux.
 - Avertissement explicite avant l’import de mods locaux et l’installation ou l’import de modpacks : code Java exécutable pour Minecraft, contenu `.hmod` sandboxé pour Horizon, paquet natif `.hmod` destiné à être compilé et exécuté avec les droits du compte.
-- Liste des mondes et galerie des captures d’écran.
+- Liste des mondes et galerie des captures d’écran : un clic sur une vignette ouvre l’image **en pleine résolution** dans une visionneuse (navigation ← / →, Échap pour fermer).
 - Sauvegardes ZIP des mondes, restauration sécurisée et sauvegarde automatique avant restauration.
 
 ### Formats d’instances
@@ -108,7 +108,7 @@ Chaque instance possède un onglet **Modules**. Les réglages sont appliqués au
 - Serveurs favoris avec statut réel, MOTD, version, joueurs et latence.
 - Association d’un serveur à une instance et lancement rapide, avec connexion directe via Quick Play sur Minecraft 1.20+.
 - Thèmes sombre, clair et **Espace** (nébuleuses animées et étoiles scintillantes), accents, animations réductibles et centre de progression.
-- Recherche manuelle ou automatique de mises à jour signées via GitHub Releases (le dépôt ou l’hébergement du manifeste doit être accessible publiquement). L’installation n’est lancée qu’après une confirmation native ; sous Windows, le launcher se ferme volontairement lorsque l’installeur démarre, puis redémarre à la fin.
+- Recherche manuelle ou automatique de mises à jour signées via GitHub Releases (le dépôt ou l’hébergement du manifeste doit être accessible publiquement). Dès qu’une version est disponible, une **fenêtre de mise à jour** s’ouvre au démarrage (notes de version, progression, « Mettre à jour », « Plus tard », « Ignorer cette version » mémorisée et rappel dans la barre latérale) ; rien ne s’installe sans confirmation, et l’installation est bloquée tant que Minecraft tourne. Sous Windows, le launcher se ferme volontairement lorsque l’installeur démarre, puis redémarre à la fin.
 - Interface actuellement en français.
 
 ## Stockage et emplacement des données

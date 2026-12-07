@@ -23,9 +23,10 @@ export function EmptyState({ icon, title, description, action }: { icon: ReactNo
   return <div className="empty-state"><div className="empty-icon">{icon}</div><h3>{title}</h3><p>{description}</p>{action}</div>;
 }
 
-export function Modal({ title, description, children, onClose, wide = false }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+export function Modal({ title, description, children, onClose, wide = false, size }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean; size?: "normal" | "wide" | "viewer" }) {
+  const sizing = size === "viewer" ? "modal-viewer" : size === "wide" || wide ? "modal-wide" : "";
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+    <section className={`modal ${sizing}`} role="dialog" aria-modal="true" aria-label={title}>
       <header><div><h2>{title}</h2>{description ? <p>{description}</p> : null}</div><Button variant="ghost" className="icon-button" onClick={onClose} aria-label="Fermer"><X size={20} /></Button></header>
       {children}
     </section>

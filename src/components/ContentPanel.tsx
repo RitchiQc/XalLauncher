@@ -10,6 +10,7 @@ import { confirmCodeExecution, confirmHorizonContent } from "@/lib/security";
 import { useLauncher } from "@/state/LauncherContext";
 import type { ContentEntry, Instance } from "@/types";
 import { ProjectBrowser } from "./ProjectBrowser";
+import { ScreenshotViewer } from "./ScreenshotViewer";
 import { Button, EmptyState } from "./UI";
 
 const labels: Record<string, string> = { mod: "mod", "native-mod": "mod natif", resourcepack: "resource pack", shader: "shader", world: "monde", screenshot: "capture" };
@@ -27,6 +28,7 @@ export function ContentPanel({ instance, kind }: { instance: Instance; kind: "mo
   const [items, setItems] = useState<ContentEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [dragging, setDragging] = useState(false);
+  const [viewing, setViewing] = useState<string>();
   const [paths, setPaths] = useState<Record<string, string>>({});
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -90,7 +92,10 @@ export function ContentPanel({ instance, kind }: { instance: Instance; kind: "mo
   async function remove(item: ContentEntry) {
     if (!(await confirmAction(`Supprimer « ${item.projectTitle ?? item.fileName} » ?`, "Supprimer un contenu"))) return;
     const result = await perform(() => api.deleteContent(instanceId, kind, item.fileName), "Contenu supprimé");
-    if (result !== undefined) await refresh();
+    if (result !== undefined) {
+      setViewing((current) => current === item.fileName ? undefined : current);
+      await refresh();
+    }
   }
   function forgetPath(fileName: string) {
     setPaths((current) => {
@@ -107,7 +112,7 @@ export function ContentPanel({ instance, kind }: { instance: Instance; kind: "mo
     {kind === "native-mod" ? <div className="browser-compatibility">Les mods natifs sont installés en paquets source .hmod. Un build natif Horizon est requis pour les charger ; les anciens paquets .hnmod ne se chargent plus et peuvent être réinstallés ou supprimés.</div> : null}
     {view === "browse" && downloadable ? <ProjectBrowser kind={kind} instance={instance} installedContent={items} onContentInstalled={refresh} /> : <>
     <div className="section-toolbar"><div><h3>{kind === "mod" ? "Mods installés" : kind === "native-mod" ? "Mods natifs installés" : kind === "world" ? "Vos mondes" : kind === "screenshot" ? "Captures d’écran" : kind === "shader" ? "Shader packs" : "Resource packs"}</h3><span className="muted">{items.length} élément{items.length > 1 ? "s" : ""}</span></div><div><Button variant="ghost" className="icon-button" onClick={() => void refresh()} title="Actualiser"><RefreshCw size={17} /></Button>{!['world', 'screenshot', 'native-mod'].includes(kind) ? <Button variant="secondary" onClick={() => void importFiles()}><Upload size={16} />Importer</Button> : null}</div></div>
-    {loading ? <div className="panel-loading"><RefreshCw className="spin" />Chargement…</div> : items.length === 0 ? <EmptyState icon={kind === "screenshot" ? <Image /> : <FileBox />} title="Rien ici pour le moment" description={kind === "world" ? "Vos mondes Minecraft apparaîtront après votre première partie." : kind === "screenshot" ? "Vos captures réalisées en jeu apparaîtront ici." : kind === "native-mod" ? "Installez des mods natifs depuis le marché Horizon. Ils nécessitent un build natif Horizon pour se charger." : "Installez du contenu depuis l’explorateur ou importez un ou plusieurs fichiers locaux."} /> : kind === "screenshot" ? <div className="screenshot-grid">{items.map((item) => <button className="screenshot-card" key={item.fileName} title={item.fileName}>{paths[item.fileName] ? <img src={paths[item.fileName]} alt={item.fileName} onError={() => forgetPath(item.fileName)} /> : <div className="screenshot-fallback"><Image size={22} /></div>}<span>{formatDate(item.modifiedAt)}</span><Button variant="danger" className="icon-button" onClick={() => void remove(item)}><Trash2 size={15} /></Button></button>)}</div> : <div className="content-list">{items.map((item) => <article className={item.enabled ? "content-row" : "content-row disabled"} key={item.fileName}>
+    {loading ? <div className="panel-loading"><RefreshCw className="spin" />Chargement…</div> : items.length === 0 ? <EmptyState icon={kind === "screenshot" ? <Image /> : <FileBox />} title="Rien ici pour le moment" description={kind === "world" ? "Vos mondes Minecraft apparaîtront après votre première partie." : kind === "screenshot" ? "Vos captures réalisées en jeu apparaîtront ici." : kind === "native-mod" ? "Installez des mods natifs depuis le marché Horizon. Ils nécessitent un build natif Horizon pour se charger." : "Installez du contenu depuis l’explorateur ou importez un ou plusieurs fichiers locaux."} /> : kind === "screenshot" ? <div className="screenshot-grid">{items.map((item) => <figure className="screenshot-card" key={item.fileName}><button type="button" className="screenshot-open" title={`Agrandir ${item.fileName}`} aria-label={`Agrandir ${item.fileName}`} onClick={() => setViewing(item.fileName)}>{paths[item.fileName] ? <img src={paths[item.fileName]} alt={item.fileName} onError={() => forgetPath(item.fileName)} /> : <div className="screenshot-fallback"><Image size={22} /></div>}</button><span>{formatDate(item.modifiedAt)}</span><Button variant="danger" className="icon-button" title="Supprimer" onClick={(event) => { event.stopPropagation(); void remove(item); }}><Trash2 size={15} /></Button></figure>)}</div> : <div className="content-list">{items.map((item) => <article className={item.enabled ? "content-row" : "content-row disabled"} key={item.fileName}>
       <div className="content-icon">{item.iconUrl ? <img src={item.iconUrl} alt="" /> : kind === "world" ? <Image /> : <FileBox />}</div>
       <div className="content-info"><strong>{item.projectTitle ?? item.fileName}</strong><span>{item.fileName} · {formatBytes(item.size)}</span></div>
       <span className="content-date">{formatDate(item.modifiedAt)}</span>
@@ -116,5 +121,6 @@ export function ContentPanel({ instance, kind }: { instance: Instance; kind: "mo
       {!['world', 'screenshot'].includes(kind) ? <Button disabled={item.legacy} variant={item.enabled ? "secondary" : "ghost"} className="icon-button" title={item.legacy ? "Ancien format incompatible" : item.enabled ? "Désactiver" : "Activer"} onClick={() => void toggle(item)}><Power size={17} /></Button> : null}
       <Button variant="ghost" className="icon-button danger-icon" title="Supprimer" onClick={() => void remove(item)}><Trash2 size={17} /></Button>
     </article>)}</div>}</>}
+    {kind === "screenshot" && viewing ? <ScreenshotViewer items={items} fileName={viewing} paths={paths} onChange={setViewing} onClose={() => setViewing(undefined)} /> : null}
   </section>;
 }

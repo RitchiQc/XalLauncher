@@ -1,6 +1,6 @@
 use crate::download::{download_file_with_checksum, sha256_file, Checksum};
 use crate::error::{AppError, Result, ResultExt};
-use crate::http::{ensure_success, get_json};
+use crate::http::ensure_success;
 use crate::models::{Account, Instance, LaunchResult, LoaderVersion};
 use crate::store::Store;
 use crate::versions::version_json_raw;
@@ -17,20 +17,59 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
 pub const HORIZON_MINECRAFT: &str = "26.3";
-const RELEASES: &str = "https://api.github.com/repos/horizon-rust/horizon/releases";
+const MIRROR: &str = "https://dl.playhorizon.dev";
+const RELEASES_JSON: &str = "https://dl.playhorizon.dev/releases.json";
+const CATALOG_JSON: &str = "https://dl.playhorizon.dev/catalog.json";
 const WINDOWS_ASSET: &str = "horizon-windows-x64.zip";
+const FEED_MAX: usize = 8 * 1024 * 1024;
+const FEED_FRESH_SECONDS: u64 = 600;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    published_at: Option<String>,
     #[serde(default)]
     assets: Vec<Asset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Catalog {
+    #[serde(default)]
+    format: u32,
+    #[serde(default)]
+    bases: Vec<String>,
+    #[serde(default)]
+    releases: Vec<CatalogRelease>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogRelease {
+    tag: String,
+    #[serde(default)]
+    build: Option<CatalogBuild>,
+    #[serde(default)]
+    files: Vec<CatalogFile>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct CatalogBuild {
+    #[serde(default)]
+    published_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CatalogFile {
+    name: String,
+    path: String,
+    #[serde(default)]
+    sha256: String,
 }
 
 #[derive(Clone)]
@@ -52,40 +91,248 @@ struct GameFiles {
     assets_dir: PathBuf,
 }
 
-pub async fn list_builds(client: &reqwest::Client) -> Result<Vec<LoaderVersion>> {
-    let releases: Vec<Release> = get_json(client, &format!("{RELEASES}?per_page=30")).await?;
-    let mut seen = HashSet::new();
-    Ok(releases
-        .into_iter()
-        .filter(|release| release.tag_name == "nightly" || release.tag_name.starts_with("nightly-"))
-        .filter(|release| seen.insert(release.tag_name.clone()))
-        .map(|release| LoaderVersion {
-            version: release.tag_name,
-            stable: false,
+fn is_nightly_tag(tag: &str) -> bool {
+    tag == "nightly" || tag.starts_with("nightly-")
+}
+
+fn catalog_published_at(release: &CatalogRelease) -> Option<&str> {
+    release
+        .build
+        .as_ref()
+        .map(|build| build.published_at.as_str())
+        .filter(|date| !date.is_empty())
+}
+
+fn catalog_windows_file(release: &CatalogRelease) -> Option<&CatalogFile> {
+    release.files.iter().find(|file| file.name == WINDOWS_ASSET)
+}
+
+fn latest_catalog_nightly(catalog: &Catalog) -> Option<&CatalogRelease> {
+    catalog
+        .releases
+        .iter()
+        .filter(|release| {
+            release.tag.starts_with("nightly-") && catalog_windows_file(release).is_some()
         })
-        .collect())
+        .max_by(|left, right| catalog_published_at(left).cmp(&catalog_published_at(right)))
 }
 
-async fn release(client: &reqwest::Client, tag: &str) -> Result<Release> {
-    let tag = if tag.is_empty() { "nightly" } else { tag };
-    get_json(client, &format!("{RELEASES}/tags/{}", urlencoding(tag))).await
+fn catalog_base(catalog: &Catalog) -> Option<&str> {
+    catalog
+        .bases
+        .first()
+        .map(String::as_str)
+        .filter(|base| base.starts_with("https://"))
 }
 
-fn urlencoding(value: &str) -> String {
-    value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '~') {
-                character.to_string()
+async fn fetch_feed(client: &reqwest::Client, url: &str) -> Result<String> {
+    let response =
+        ensure_success(client.get(url).send().await?, "Lecture du miroir Horizon").await?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > FEED_MAX as u64)
+    {
+        return Err(AppError::new(
+            "La liste Horizon du miroir est anormalement volumineuse",
+        ));
+    }
+    let bytes = response.bytes().await?;
+    if bytes.len() > FEED_MAX {
+        return Err(AppError::new(
+            "La liste Horizon du miroir est anormalement volumineuse",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn load_feed(
+    client: &reqwest::Client,
+    store: &Store,
+    url: &str,
+    name: &str,
+) -> Result<String> {
+    let cache = store.root().join("cache").join("horizon").join(name);
+    let fresh = fs::metadata(&cache)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|elapsed| elapsed.as_secs() < FEED_FRESH_SECONDS);
+    if fresh {
+        if let Ok(text) = fs::read_to_string(&cache) {
+            if !text.trim().is_empty() {
+                return Ok(text);
+            }
+        }
+    }
+    match fetch_feed(client, url).await {
+        Ok(text) => {
+            if !text.trim().is_empty() {
+                if let Some(parent) = cache.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&cache, &text);
+            }
+            Ok(text)
+        }
+        Err(error) => fs::read_to_string(&cache).map_err(|_| error),
+    }
+}
+
+async fn mirror_releases(client: &reqwest::Client, store: &Store) -> Result<Vec<Release>> {
+    let text = load_feed(client, store, RELEASES_JSON, "releases.json").await?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+async fn mirror_catalog(client: &reqwest::Client, store: &Store) -> Result<Catalog> {
+    let text = load_feed(client, store, CATALOG_JSON, "catalog.json").await?;
+    let catalog: Catalog = serde_json::from_str(&text)?;
+    if catalog.format != 0 && catalog.format != 1 {
+        return Err(AppError::new(format!(
+            "Catalogue Horizon format {} non pris en charge : mettez XalLauncher à jour",
+            catalog.format
+        )));
+    }
+    Ok(catalog)
+}
+
+pub async fn list_builds(client: &reqwest::Client, store: &Store) -> Result<Vec<LoaderVersion>> {
+    let mut seen = HashSet::new();
+    let mut builds: Vec<(Option<String>, LoaderVersion)> = Vec::new();
+    if let Ok(catalog) = mirror_catalog(client, store).await {
+        for release in &catalog.releases {
+            if !release.tag.starts_with("nightly-") || catalog_windows_file(release).is_none() {
+                continue;
+            }
+            if !seen.insert(release.tag.clone()) {
+                continue;
+            }
+            builds.push((
+                catalog_published_at(release).map(str::to_string),
+                LoaderVersion {
+                    version: release.tag.clone(),
+                    stable: false,
+                },
+            ));
+        }
+    }
+    if let Ok(releases) = mirror_releases(client, store).await {
+        for release in releases {
+            if !is_nightly_tag(&release.tag_name)
+                || !release
+                    .assets
+                    .iter()
+                    .any(|asset| asset.name == WINDOWS_ASSET)
+            {
+                continue;
+            }
+            if !seen.insert(release.tag_name.clone()) {
+                continue;
+            }
+            builds.push((
+                release.published_at.clone(),
+                LoaderVersion {
+                    version: release.tag_name,
+                    stable: false,
+                },
+            ));
+        }
+    }
+    if builds.is_empty() {
+        return Err(AppError::new(
+            "Horizon : aucune version Nightly publiée sur le miroir",
+        ));
+    }
+    builds.sort_by(|left, right| right.0.cmp(&left.0));
+    Ok(builds.into_iter().map(|(_, build)| build).collect())
+}
+
+enum ResolvedRelease {
+    Catalog {
+        tag: String,
+        archive_url: String,
+        digest: String,
+    },
+    Mirror {
+        release: Release,
+        archive_url: String,
+        sums_url: String,
+    },
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+async fn resolve_release(
+    client: &reqwest::Client,
+    store: &Store,
+    tag: &str,
+) -> Result<ResolvedRelease> {
+    let wanted = if tag.is_empty() { "nightly" } else { tag };
+    if let Ok(catalog) = mirror_catalog(client, store).await {
+        let picked = if wanted == "nightly" {
+            latest_catalog_nightly(&catalog)
+        } else {
+            catalog
+                .releases
+                .iter()
+                .find(|release| release.tag == wanted)
+        };
+        if let (Some(base), Some(release)) = (catalog_base(&catalog), picked) {
+            if let Some(file) = catalog_windows_file(release) {
+                if !valid_sha256(&file.sha256) {
+                    return Err(AppError::new(
+                        "Horizon : empreinte SHA-256 invalide dans le catalogue du miroir",
+                    ));
+                }
+                return Ok(ResolvedRelease::Catalog {
+                    tag: release.tag.clone(),
+                    archive_url: format!(
+                        "{}/{}",
+                        base.trim_end_matches('/'),
+                        file.path.trim_start_matches('/')
+                    ),
+                    digest: file.sha256.to_ascii_lowercase(),
+                });
+            }
+        }
+    }
+    let releases = mirror_releases(client, store).await?;
+    let release = releases
+        .into_iter()
+        .find(|release| {
+            if wanted == "nightly" {
+                release.tag_name == "nightly"
+                    && release
+                        .assets
+                        .iter()
+                        .any(|asset| asset.name == WINDOWS_ASSET)
             } else {
-                character
-                    .to_string()
-                    .bytes()
-                    .map(|byte| format!("%{byte:02X}"))
-                    .collect()
+                release.tag_name == wanted
             }
         })
-        .collect()
+        .ok_or_else(|| {
+            AppError::new(format!(
+                "Horizon : version « {tag} » introuvable sur le miroir"
+            ))
+        })?;
+    let archive = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == WINDOWS_ASSET)
+        .ok_or_else(|| AppError::new(format!("Horizon : {WINDOWS_ASSET} absent de la release")))?
+        .clone();
+    let sums = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == "SHA256SUMS")
+        .ok_or_else(|| AppError::new("Horizon : SHA256SUMS absent de la release"))?
+        .clone();
+    Ok(ResolvedRelease::Mirror {
+        release,
+        archive_url: archive.browser_download_url,
+        sums_url: sums.browser_download_url,
+    })
 }
 
 fn safe_tag(tag: &str) -> String {
@@ -297,34 +544,43 @@ pub(crate) async fn resolve_build(
     tag: &str,
     app: Option<&AppHandle>,
 ) -> Result<Build> {
-    let release = match release(client, tag).await {
-        Ok(release) => release,
+    let resolved = match resolve_release(client, store, tag).await {
+        Ok(resolved) => resolved,
         Err(error) => return cached_build(store, tag).ok_or(error),
     };
-    let archive_asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == WINDOWS_ASSET)
-        .ok_or_else(|| AppError::new(format!("Horizon : {WINDOWS_ASSET} absent de la release")))?;
-    let sums_asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == "SHA256SUMS")
-        .ok_or_else(|| AppError::new("Horizon : SHA256SUMS absent de la release"))?;
-    let sums = ensure_success(
-        client.get(&sums_asset.browser_download_url).send().await?,
-        "Téléchargement de SHA256SUMS Horizon",
-    )
-    .await?
-    .text()
-    .await?;
-    let digest = parse_sha256sums(&sums, WINDOWS_ASSET)?;
+    let (release_tag, archive_url, digest) = match resolved {
+        ResolvedRelease::Catalog {
+            tag,
+            archive_url,
+            digest,
+        } => (tag, archive_url, digest),
+        ResolvedRelease::Mirror {
+            release,
+            archive_url,
+            sums_url,
+        } => {
+            let sums = ensure_success(
+                client.get(&sums_url).send().await?,
+                "Téléchargement de SHA256SUMS Horizon",
+            )
+            .await?
+            .text()
+            .await?;
+            let digest = parse_sha256sums(&sums, WINDOWS_ASSET)?;
+            (release.tag_name, archive_url, digest)
+        }
+    };
+    if !archive_url.starts_with(MIRROR) {
+        return Err(AppError::new(
+            "Horizon : archive hors du miroir officiel refusée",
+        ));
+    }
     let short = &digest[..12];
     let build_dir = store
         .root()
         .join("horizon")
         .join("builds")
-        .join(format!("{}-{short}", safe_tag(&release.tag_name)));
+        .join(format!("{}-{short}", safe_tag(&release_tag)));
     let marker = build_dir.join("build.json");
     let cached = fs::read_to_string(&marker)
         .ok()
@@ -348,7 +604,7 @@ pub(crate) async fn resolve_build(
                             .unwrap_or_else(|| build_dir.clone());
                         return Ok(Build {
                             root,
-                            tag: release.tag_name,
+                            tag: release_tag,
                             digest,
                             client: client_exe,
                             prepare: prepare_exe,
@@ -368,7 +624,7 @@ pub(crate) async fn resolve_build(
     let checksum = Checksum::Sha256(digest.clone());
     download_file_with_checksum(
         client,
-        &archive_asset.browser_download_url,
+        &archive_url,
         &archive,
         Some(&checksum),
         app,
@@ -412,7 +668,7 @@ pub(crate) async fn resolve_build(
     fs::write(
         build_dir.join("build.json"),
         serde_json::to_vec_pretty(&json!({
-            "tag": release.tag_name,
+            "tag": release_tag.clone(),
             "digest": digest,
             "clientSha": client_sha,
             "prepareSha": prepare_sha,
@@ -423,7 +679,7 @@ pub(crate) async fn resolve_build(
     )?;
     Ok(Build {
         root,
-        tag: release.tag_name,
+        tag: release_tag,
         digest,
         client: client_exe,
         prepare: prepare_exe,
@@ -866,7 +1122,64 @@ pub(crate) async fn launch(
 
 #[cfg(test)]
 mod tests {
-    use super::{manifest_accepted, parse_sha256sums, safe_tag, sha1_hex};
+    use super::{
+        latest_catalog_nightly, manifest_accepted, parse_sha256sums, safe_tag, sha1_hex,
+        valid_sha256, Catalog,
+    };
+
+    fn mirror_catalog_fixture() -> Catalog {
+        serde_json::from_str(
+            r#"{
+                "format": 1,
+                "bases": ["https://dl.playhorizon.dev"],
+                "releases": [
+                    {
+                        "tag": "nightly-2026-12-03-8c40222-mirror.1",
+                        "build": { "published_at": "2026-12-04T12:00:00Z" },
+                        "files": [
+                            { "name": "horizon-windows-x64.zip", "path": "objects/aaa", "sha256": "aa" }
+                        ]
+                    },
+                    {
+                        "tag": "nightly-2026-12-06-11cd443-mirror.2",
+                        "build": { "published_at": "2026-12-06T19:57:00Z" },
+                        "files": [
+                            { "name": "horizon-windows-x64.zip", "path": "objects/bbb", "sha256": "bb" }
+                        ]
+                    },
+                    {
+                        "tag": "sdk-8c40222",
+                        "files": [
+                            { "name": "api-source.tar.xz", "path": "objects/ccc", "sha256": "cc" }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn selects_the_newest_nightly_of_the_mirror_catalog() {
+        let catalog = mirror_catalog_fixture();
+        assert_eq!(
+            super::catalog_base(&catalog),
+            Some("https://dl.playhorizon.dev")
+        );
+        let latest = latest_catalog_nightly(&catalog).unwrap();
+        assert_eq!(latest.tag, "nightly-2026-12-06-11cd443-mirror.2");
+        assert_eq!(
+            super::catalog_windows_file(latest).unwrap().path,
+            "objects/bbb"
+        );
+    }
+
+    #[test]
+    fn accepts_only_complete_sha256_digests() {
+        assert!(valid_sha256(&"a".repeat(64)));
+        assert!(!valid_sha256(&"a".repeat(63)));
+        assert!(!valid_sha256(&format!("{}z", "a".repeat(63))));
+    }
 
     #[test]
     fn reads_the_windows_checksum() {

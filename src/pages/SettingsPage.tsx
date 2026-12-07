@@ -3,21 +3,18 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Download, ExternalLink, FolderOpen, Globe2, HardDrive, KeyRound, MonitorCog, Moon, Palette, RefreshCw, Save, Sparkles, Sun } from "lucide-react";
 import { Button, PageHeader, ProgressBar, Toggle } from "@/components/UI";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
-import { findUpdate } from "@/lib/updates";
+import { clearSkippedUpdate, skippedUpdateVersion } from "@/lib/updates";
 import { useLauncher } from "@/state/LauncherContext";
 import type { CurseforgeKeyStatus, StorageInfo } from "@/types";
 
 const accents = ["#8b5cf6", "#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
 
 export function SettingsPage() {
-  const { settings, setSettings, perform, notify } = useLauncher();
+  const { settings, setSettings, perform, availableUpdate, updatePhase, updateProgress, updateStatus, checkUpdates } = useLauncher();
   const [form, setForm] = useState(settings);
   const [saving, setSaving] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState("");
-  const [updateProgress, setUpdateProgress] = useState<number>();
-  const [updating, setUpdating] = useState(false);
   const [storage, setStorage] = useState<StorageInfo>();
   const [storageBusy, setStorageBusy] = useState(false);
   const [curseforge, setCurseforge] = useState<CurseforgeKeyStatus>();
@@ -48,39 +45,6 @@ export function SettingsPage() {
     setCurseforgeBusy(true);
     await perform(() => api.testCurseforgeKey(), "Connexion CurseForge validée");
     setCurseforgeBusy(false);
-  }
-  async function checkUpdate() {
-    setUpdateStatus("Recherche d’une mise à jour…"); setUpdateProgress(undefined); setUpdating(true);
-    let update: Awaited<ReturnType<typeof findUpdate>> = null;
-    try { update = await findUpdate(); }
-    catch (error) {
-      const message = errorMessage(error);
-      setUpdateStatus(`Vérification impossible : ${message}`);
-      notify(message, "error");
-      setUpdating(false);
-      return;
-    }
-    if (!update) { setUpdateStatus("Vous utilisez la dernière version disponible."); setUpdating(false); return; }
-    const accepted = await confirmAction(`La version ${update.version} est disponible. L’installer maintenant ?`, "Mise à jour disponible", "info");
-    if (!accepted) {
-      setUpdateStatus(`Version ${update.version} disponible.`);
-      await update.close().catch(() => undefined);
-      setUpdating(false);
-      return;
-    }
-    let downloaded = 0;
-    let total = 0;
-    setUpdateStatus(`Téléchargement de la version ${update.version}… XalLauncher va se fermer pour installer la mise à jour.`);
-    const result = await perform(() => update.downloadAndInstall((event) => {
-      if (event.event === "Started") total = event.data.contentLength ?? 0;
-      if (event.event === "Progress") {
-        downloaded += event.data.chunkLength;
-        if (total > 0) setUpdateProgress(downloaded / total * 100);
-      }
-      if (event.event === "Finished") setUpdateProgress(100);
-    }), "Mise à jour installée. XalLauncher va redémarrer.");
-    if (result !== undefined) setUpdateStatus("Installation terminée.");
-    setUpdating(false);
   }
   async function openStorage() {
     await perform(() => api.openStorageFolder());
@@ -119,7 +83,13 @@ export function SettingsPage() {
       <div className="setting-row"><span><strong>Dossier des données</strong><small className="storage-path">{storage?.dataDirectory ?? "Chargement…"}</small><small>Le dossier choisi dans l’installeur ne concerne que les fichiers du programme.</small></span><div className="storage-actions"><Button variant="secondary" onClick={() => void openStorage()} disabled={!storage}><FolderOpen size={16} />Ouvrir</Button><Button onClick={() => void changeStorage()} loading={storageBusy} disabled={!storage}>Changer…</Button></div></div>
       {storage && storage.installDataDirectory !== storage.dataDirectory ? <div className="setting-row"><span><strong>Dossier d’installation</strong><small className="storage-path">{storage.installDataDirectory}</small></span><Button variant="secondary" onClick={() => void changeStorage(storage.installDataDirectory)} disabled={storageBusy}>Utiliser</Button></div> : null}
     </div></section>
-    <section className="settings-section panel"><header><RefreshCw /><div><h2>Mises à jour du launcher</h2><p>Packages vérifiés par signature avant installation.</p></div></header><div className="settings-body"><Toggle checked={form.autoUpdate} onChange={(value) => patch("autoUpdate", value)} label="Rechercher les nouvelles versions au démarrage" /><div className="setting-row"><span><strong>Canal stable</strong><small>{updateStatus || "Vérifiez manuellement les Releases GitHub."}</small></span><Button variant="secondary" onClick={() => void checkUpdate()} loading={updating} disabled={updating}><RefreshCw size={16} />Vérifier</Button></div>{updateProgress !== undefined ? <ProgressBar value={updateProgress} label="Mise à jour" /> : null}</div></section>
+    <section className="settings-section panel"><header><RefreshCw /><div><h2>Mises à jour du launcher</h2><p>Packages vérifiés par signature avant installation.</p></div></header><div className="settings-body">
+      <Toggle checked={form.autoUpdate} onChange={(value) => patch("autoUpdate", value)} label="Rechercher les nouvelles versions au démarrage" />
+      <div className="setting-row"><span><strong>Canal stable</strong><small>{updateStatus || "Une fenêtre s’ouvre automatiquement dès qu’une version est disponible."}</small></span><Button variant="secondary" onClick={() => void checkUpdates(true)} loading={updatePhase !== "idle"} disabled={updatePhase !== "idle"}><RefreshCw size={16} />Vérifier</Button></div>
+      {availableUpdate ? <div className="setting-row"><span><small>Version {availableUpdate.version} prête à être installée. La fenêtre de mise à jour peut être rouverte depuis la barre latérale.</small></span><span className="info-pill"><Check size={14} />Disponible</span></div> : null}
+      {skippedUpdateVersion() ? <div className="setting-row"><span><small>La version {skippedUpdateVersion()} a été ignorée : elle ne s’affichera plus automatiquement.</small></span><Button variant="ghost" onClick={() => { clearSkippedUpdate(); void checkUpdates(true); }}>Réafficher cette version</Button></div> : null}
+      {updateProgress !== undefined ? <ProgressBar value={updateProgress} label={updatePhase === "installing" ? "Installation" : "Téléchargement"} /> : null}
+    </div></section>
     <section className="settings-section panel about-section"><header><MonitorCog /><div><h2>À propos</h2><p>XalLauncher {__APP_VERSION__} · Windows</p></div></header><div className="settings-body"><p>Développé par <strong>Xaltar Studio</strong> avec Tauri, React et Rust. Minecraft est une marque de Mojang Synergies AB. XalLauncher n’est pas affilié à Mojang ou Microsoft.</p></div></section>
   </div>;
 }
