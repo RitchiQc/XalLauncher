@@ -1,7 +1,9 @@
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::ensure_success;
-use crate::models::{ContentEntry, Instance, Loader, ProgressEvent, ProjectHit};
+use crate::models::{
+    ContentEntry, Instance, Loader, ProgressEvent, ProjectCategory, ProjectHit, SearchFilters,
+};
 use crate::content_meta::ContentMetadata;
 use crate::providers::common;
 use crate::providers::modrinth::ModrinthVersion;
@@ -314,6 +316,35 @@ fn logo_url(project: &CfMod) -> Option<String> {
         .filter(|url| url.starts_with("https://"))
 }
 
+fn project_hit(project: CfMod, fallback_type: &str) -> ProjectHit {
+    let mut versions = Vec::new();
+    for entry in &project.latest_files_indexes {
+        if is_game_version(&entry.game_version) && !versions.contains(&entry.game_version) {
+            versions.push(entry.game_version.clone());
+        }
+    }
+    let icon_url = logo_url(&project);
+    let author = project
+        .authors
+        .first()
+        .map(|author| author.name.clone())
+        .unwrap_or_else(|| "Auteur inconnu".into());
+    let project_type = project_type_from_class(project.class_id, fallback_type);
+    ProjectHit {
+        project_id: project.id.to_string(),
+        slug: project.slug,
+        title: project.name,
+        description: project.summary,
+        author,
+        icon_url,
+        downloads: project.download_count,
+        follows: project.thumbs_up_count,
+        project_type,
+        versions,
+        provider: Some("curseforge".into()),
+    }
+}
+
 fn version_summary(file: &CfFile) -> ModrinthVersion {
     let label = file
         .display_name
@@ -375,6 +406,7 @@ pub async fn search_curseforge(
     loader: Option<Loader>,
     offset: Option<u32>,
     index: Option<String>,
+    filters: Option<SearchFilters>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<ProjectHit>> {
     let key = api_key()?;
@@ -392,6 +424,13 @@ pub async fn search_curseforge(
         if let Some(loader) = loader.and_then(loader_type) {
             params.push(("modLoaderType", loader.to_string()));
         }
+    }
+    if let Some(category) = filters
+        .as_ref()
+        .and_then(|filters| filters.categories.first())
+        .and_then(|category| category.trim().parse::<u64>().ok())
+    {
+        params.push(("categoryId", category.to_string()));
     }
     if !query.trim().is_empty() {
         params.push(("searchFilter", query));
@@ -411,34 +450,7 @@ pub async fn search_curseforge(
     Ok(response
         .data
         .into_iter()
-        .map(|project| {
-            let mut versions = Vec::new();
-            for entry in &project.latest_files_indexes {
-                if is_game_version(&entry.game_version) && !versions.contains(&entry.game_version) {
-                    versions.push(entry.game_version.clone());
-                }
-            }
-            let icon_url = logo_url(&project);
-            let author = project
-                .authors
-                .first()
-                .map(|author| author.name.clone())
-                .unwrap_or_else(|| "Auteur inconnu".into());
-            let project_type = project_type_from_class(project.class_id, &project_type);
-            ProjectHit {
-                project_id: project.id.to_string(),
-                slug: project.slug,
-                title: project.name,
-                description: project.summary,
-                author,
-                icon_url,
-                downloads: project.download_count,
-                follows: project.thumbs_up_count,
-                project_type,
-                versions,
-                provider: Some("curseforge".into()),
-            }
-        })
+        .map(|project| project_hit(project, &project_type))
         .collect())
 }
 
@@ -810,6 +822,73 @@ pub async fn install_curseforge_project(
         .find(|entry| entry.project_id.as_deref() == Some(main_id.as_str()))
         .or(existing)
         .ok_or_else(|| AppError::new("Contenu installé mais introuvable"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfCategory {
+    id: u64,
+    name: String,
+    #[serde(default)]
+    icon_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CategoriesResponse {
+    data: Vec<CfCategory>,
+}
+
+pub async fn projects_by_ids(
+    client: &reqwest::Client,
+    ids: &[String],
+) -> Result<Vec<ProjectHit>> {
+    let key = api_key()?;
+    let mod_ids: Vec<u64> = ids
+        .iter()
+        .filter_map(|id| id.trim().parse::<u64>().ok())
+        .take(64)
+        .collect();
+    if mod_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = serde_json::json!({ "modIds": mod_ids, "filterPcOnly": false });
+    let response: SearchResponse =
+        cf_post_json(client, &key, "/mods", &body, "Projets CurseForge").await?;
+    Ok(response
+        .data
+        .into_iter()
+        .map(|project| project_hit(project, "mod"))
+        .collect())
+}
+
+pub async fn list_categories(
+    client: &reqwest::Client,
+    project_type: &str,
+) -> Result<Vec<ProjectCategory>> {
+    let key = api_key()?;
+    let class = class_id(project_type)?;
+    let response: CategoriesResponse = cf_query(
+        client,
+        &key,
+        "/categories",
+        &[
+            ("gameId", GAME_ID.to_string()),
+            ("classId", class.to_string()),
+        ],
+        "Catégories CurseForge",
+    )
+    .await?;
+    let mut categories: Vec<ProjectCategory> = response
+        .data
+        .into_iter()
+        .map(|category| ProjectCategory {
+            id: category.id.to_string(),
+            name: category.name,
+            icon_url: category.icon_url.filter(|url| url.starts_with("https://")),
+        })
+        .collect();
+    categories.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    Ok(categories)
 }
 
 #[cfg(test)]

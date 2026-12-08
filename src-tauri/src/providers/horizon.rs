@@ -2,7 +2,9 @@ use crate::content_meta::ContentMetadata;
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::ensure_success;
-use crate::models::{ContentEntry, Instance, Loader, ProgressEvent, ProjectHit};
+use crate::models::{
+    ContentEntry, Instance, Loader, ProgressEvent, ProjectCategory, ProjectHit, SearchFilters,
+};
 use crate::providers::modrinth::ModrinthVersion;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -398,6 +400,7 @@ pub async fn search_horizon(
     loader: Option<Loader>,
     offset: Option<u32>,
     index: Option<String>,
+    filters: Option<SearchFilters>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<ProjectHit>> {
     if loader.is_some_and(|loader| loader != Loader::Horizon) {
@@ -421,6 +424,9 @@ pub async fn search_horizon(
     let mut hits = Vec::new();
     for project in &data.projects {
         if browser_kind(&project.kind) != Some(project_type.as_str()) {
+            continue;
+        }
+        if !matches_categories(project, filters.as_ref()) {
             continue;
         }
         let versions = compatible_versions(&data, project);
@@ -1350,15 +1356,203 @@ pub async fn install_horizon_modpack(
     Ok(instance)
 }
 
+fn matches_categories(project: &Project, filters: Option<&SearchFilters>) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    filters.categories.iter().all(|category| {
+        let needle = category.trim();
+        needle.is_empty()
+            || project
+                .categories
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(needle))
+            || project
+                .tags
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(needle))
+    })
+}
+
+pub async fn modpack_project_ids(
+    state: &crate::AppState,
+    project_id: &str,
+    work_dir: &Path,
+) -> Result<(String, Vec<String>, Vec<String>)> {
+    let index = load_index(state).await?;
+    let project = find_project(&index, project_id)?;
+    if browser_kind(&project.kind) != Some("modpack") {
+        return Err(AppError::new("Ce projet n’est pas un modpack Horizon"));
+    }
+    let version = compatible_versions(&index, project)
+        .into_iter()
+        .max_by(|left, right| left.published.cmp(&right.published))
+        .ok_or_else(|| AppError::new("Aucune version Horizon compatible"))?;
+    if !DOWNLOAD_HOSTS
+        .iter()
+        .any(|host| version.file.url.starts_with(host))
+    {
+        return Err(AppError::new(
+            "Téléchargement du modpack Horizon non autorisé",
+        ));
+    }
+    let slug: String = project_id
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+        })
+        .take(64)
+        .collect();
+    if slug.is_empty() {
+        return Err(AppError::new("Identifiant de modpack Horizon invalide"));
+    }
+    fs::create_dir_all(work_dir)?;
+    let archive = work_dir.join(format!("horizon-{slug}.hpack"));
+    download_file_with_checksum(
+        &state.client,
+        &version.file.url,
+        &archive,
+        Some(&Checksum::Sha256(version.file.sha256.clone())),
+        None,
+        "pack-scan",
+        "Analyse du modpack Horizon",
+    )
+    .await?;
+    let manifest = read_pack_manifest(&archive);
+    let oversized = fs::metadata(&archive)
+        .map(|metadata| metadata.len() > crate::pack_index::MAX_PACK_BYTES)
+        .unwrap_or(false);
+    let _ = fs::remove_file(&archive);
+    if oversized {
+        return Err(AppError::new(
+            "Archive du modpack trop volumineuse pour être analysée",
+        ));
+    }
+    let manifest = manifest?;
+    validate_pack_manifest(&manifest, project, version)?;
+    let mut ids: Vec<String> = manifest
+        .mods
+        .iter()
+        .map(|requirement| requirement.id.clone())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok((version.version.clone(), ids, Vec::new()))
+}
+
+pub async fn projects_by_ids(
+    state: &crate::AppState,
+    ids: &[String],
+) -> Result<Vec<ProjectHit>> {
+    let index = load_index(state).await?;
+    let wanted: HashSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .take(64)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(index
+        .projects
+        .iter()
+        .filter(|project| wanted.contains(project.id.as_str()))
+        .map(|project| ProjectHit {
+            project_id: project.id.clone(),
+            slug: project.id.clone(),
+            title: project.name.clone(),
+            description: project.summary.clone(),
+            author: if project.authors.is_empty() {
+                "Horizon".into()
+            } else {
+                project.authors.join(", ")
+            },
+            icon_url: project.icon.clone(),
+            downloads: project.downloads,
+            follows: project.stars,
+            project_type: browser_kind(&project.kind).unwrap_or("mod").to_string(),
+            versions: vec![crate::horizon::HORIZON_MINECRAFT.to_string()],
+            provider: Some("horizon".into()),
+        })
+        .collect())
+}
+
+pub async fn list_categories(
+    state: &crate::AppState,
+    project_type: &str,
+) -> Result<Vec<ProjectCategory>> {
+    let index = load_index(state).await?;
+    let mut labels: Vec<String> = Vec::new();
+    for project in &index.projects {
+        if browser_kind(&project.kind) != Some(project_type) {
+            continue;
+        }
+        for label in project.categories.iter().chain(project.tags.iter()) {
+            let trimmed = label.trim();
+            if !trimmed.is_empty()
+                && !labels
+                    .iter()
+                    .any(|value| value.eq_ignore_ascii_case(trimmed))
+            {
+                labels.push(trimmed.to_string());
+            }
+        }
+    }
+    labels.sort_by(|left, right| left.to_lowercase().cmp(&right.to_lowercase()));
+    Ok(labels
+        .into_iter()
+        .map(|name| ProjectCategory {
+            id: name.clone(),
+            name,
+            icon_url: None,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        browser_kind, horizon_download_authorized, legacy_native_name, mod_enabled,
-        native_package_name, override_allowed, pack_requirement, parse_registry, set_mod_enabled,
-        validate_native_manifest, version_compatible, version_revoked, File, Index, PackManifest,
-        PackMod, Project, Revoked, Version,
+        browser_kind, horizon_download_authorized, legacy_native_name, matches_categories,
+        mod_enabled, native_package_name, override_allowed, pack_requirement, parse_registry,
+        set_mod_enabled, validate_native_manifest, version_compatible, version_revoked, File, Index,
+        PackManifest, PackMod, Project, Revoked, Version,
     };
+    use crate::models::SearchFilters;
     use std::collections::HashSet;
+
+    #[test]
+    fn filters_projects_by_category_and_tag() {
+        let project = Project {
+            id: "pack".into(),
+            kind: "modpack".into(),
+            name: "Pack".into(),
+            summary: String::new(),
+            authors: Vec::new(),
+            icon: None,
+            categories: vec!["tech".into()],
+            tags: vec!["kitchen-sink".into()],
+            versions: Vec::new(),
+            downloads: 0,
+            stars: 0,
+        };
+        let matching = SearchFilters {
+            categories: vec!["TECH".into()],
+            ..Default::default()
+        };
+        assert!(matches_categories(&project, Some(&matching)));
+        let tag = SearchFilters {
+            categories: vec!["kitchen-sink".into()],
+            ..Default::default()
+        };
+        assert!(matches_categories(&project, Some(&tag)));
+        let missing = SearchFilters {
+            categories: vec!["magic".into()],
+            ..Default::default()
+        };
+        assert!(!matches_categories(&project, Some(&missing)));
+        assert!(matches_categories(&project, None));
+    }
 
     #[test]
     fn converts_the_mirror_registry_into_projects() {

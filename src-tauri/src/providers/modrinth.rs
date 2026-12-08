@@ -1,12 +1,16 @@
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::{ensure_success, get_json};
-use crate::models::{ContentEntry, Loader, ProgressEvent, ProjectHit};
+use crate::models::{
+    ContentEntry, Loader, ProgressEvent, ProjectCategory, ProjectHit, SearchFilters,
+};
 use crate::content_meta::ContentMetadata;
 use crate::providers::common;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Emitter};
 
@@ -40,6 +44,7 @@ pub async fn search_modrinth(
     loader: Option<Loader>,
     offset: Option<u32>,
     index: Option<String>,
+    filters: Option<SearchFilters>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<ProjectHit>> {
     let index = match index.as_deref() {
@@ -58,6 +63,7 @@ pub async fn search_modrinth(
             facets.push(json!([format!("categories:{}", loader_name(loader))]));
         }
     }
+    push_search_facets(&mut facets, filters);
     let response = state
         .client
         .get("https://api.modrinth.com/v2/search")
@@ -541,13 +547,321 @@ async fn install_version(
     })
 }
 
+fn facet_token(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized.len() > 64 {
+        return None;
+    }
+    normalized
+        .chars()
+        .all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '-'
+                || character == '_'
+        })
+        .then_some(normalized)
+}
+
+fn push_search_facets(facets: &mut Vec<Value>, filters: Option<SearchFilters>) {
+    let Some(filters) = filters else {
+        return;
+    };
+    for category in filters
+        .categories
+        .iter()
+        .filter_map(|value| facet_token(value))
+        .take(16)
+    {
+        facets.push(json!([format!("categories:{category}")]));
+    }
+    if let Some(environment) = filters
+        .environment
+        .as_deref()
+        .and_then(facet_token)
+        .filter(|value| {
+            matches!(
+                value.as_str(),
+                "client_and_server" | "client_only" | "server_only" | "singleplayer_only"
+            )
+        })
+    {
+        facets.push(json!([format!("environment:{environment}")]));
+    }
+    if filters.open_source == Some(true) {
+        facets.push(json!(["open_source:true"]));
+    }
+    if let Some(min) = filters.min_downloads {
+        facets.push(json!([format!("downloads:>={min}")]));
+    }
+    if let Some(max) = filters.max_downloads {
+        facets.push(json!([format!("downloads:<={max}")]));
+    }
+}
+
+fn safe_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+        })
+        .take(48)
+        .collect()
+}
+
+fn modrinth_project_from_url(url: &str) -> Option<String> {
+    let rest = url.split("/data/").nth(1)?;
+    let token = rest.split('/').next()?.trim();
+    (token.len() >= 4
+        && token.len() <= 32
+        && token
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric()))
+    .then(|| token.to_string())
+}
+
+fn read_mrpack_projects(archive: &Path) -> Result<Vec<String>> {
+    let file = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    let mut candidate: Option<(usize, String)> = None;
+    for index in 0..zip.len() {
+        let name = zip.by_index(index)?.name()?.to_string();
+        if name == "modrinth.index.json" || name.ends_with("/modrinth.index.json") {
+            let depth = name.matches('/').count();
+            if candidate.as_ref().is_none_or(|(best, _)| depth < *best) {
+                candidate = Some((depth, name));
+            }
+        }
+    }
+    let (_, name) = candidate
+        .ok_or_else(|| AppError::new("modrinth.index.json introuvable dans l’archive"))?;
+    let entry = zip
+        .by_name(&name)
+        .map_err(|_| AppError::new("modrinth.index.json introuvable dans l’archive"))?;
+    if entry.size() > crate::pack_index::MAX_INDEX_BYTES {
+        return Err(AppError::new("Manifeste du modpack trop volumineux"));
+    }
+    let mut content = String::new();
+    entry
+        .take(crate::pack_index::MAX_INDEX_BYTES + 1)
+        .read_to_string(&mut content)?;
+    let index: Value = serde_json::from_str(&content)
+        .map_err(|_| AppError::new("Manifeste du modpack invalide"))?;
+    let mut ids: Vec<String> = Vec::new();
+    for file in index["files"].as_array().into_iter().flatten() {
+        for download in file["downloads"].as_array().into_iter().flatten() {
+            if let Some(id) = download.as_str().and_then(modrinth_project_from_url) {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+pub async fn modpack_project_ids(
+    client: &reqwest::Client,
+    project_id: &str,
+    work_dir: &Path,
+) -> Result<(String, Vec<String>, Vec<String>)> {
+    let versions: Vec<Value> = get_json(
+        client,
+        &format!("https://api.modrinth.com/v2/project/{project_id}/version"),
+    )
+    .await?;
+    let version = versions
+        .first()
+        .ok_or_else(|| AppError::new("Ce modpack n’a aucune publication"))?;
+    let version_id = version["id"].as_str().unwrap_or_default().to_string();
+    let files = version["files"]
+        .as_array()
+        .ok_or_else(|| AppError::new("Publication sans archive"))?;
+    let file = files
+        .iter()
+        .find(|file| file["primary"] == true)
+        .or_else(|| files.first())
+        .ok_or_else(|| AppError::new("Publication sans archive"))?;
+    let url = file["url"]
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .ok_or_else(|| AppError::new("Archive du modpack non HTTPS"))?
+        .to_string();
+    if let Ok(response) = client.head(&url).send().await {
+        if response
+            .content_length()
+            .is_some_and(|length| length > crate::pack_index::MAX_PACK_BYTES)
+        {
+            return Err(AppError::new(
+                "Archive du modpack trop volumineuse pour être analysée",
+            ));
+        }
+    }
+    std::fs::create_dir_all(work_dir)?;
+    let archive = work_dir.join(format!(
+        "modrinth-{}-{}.mrpack",
+        safe_token(project_id),
+        safe_token(&version_id)
+    ));
+    download_file_with_checksum(
+        client,
+        &url,
+        &archive,
+        None,
+        None,
+        "pack-scan",
+        "Analyse du modpack",
+    )
+    .await?;
+    if std::fs::metadata(&archive)?.len() > crate::pack_index::MAX_PACK_BYTES {
+        let _ = std::fs::remove_file(&archive);
+        return Err(AppError::new(
+            "Archive du modpack trop volumineuse pour être analysée",
+        ));
+    }
+    let ids = read_mrpack_projects(&archive);
+    let _ = std::fs::remove_file(&archive);
+    ids.map(|ids| (version_id, ids, Vec::new()))
+}
+
+#[derive(Deserialize)]
+struct CategoryTag {
+    name: String,
+    #[serde(default)]
+    header: String,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    project_type: String,
+}
+
+pub async fn list_categories(
+    client: &reqwest::Client,
+    project_type: &str,
+) -> Result<Vec<ProjectCategory>> {
+    let response = client
+        .get("https://api.modrinth.com/v2/tag/category")
+        .send()
+        .await?;
+    let tags: Vec<CategoryTag> = ensure_success(response, "Catégories Modrinth")
+        .await?
+        .json()
+        .await?;
+    let mut categories: Vec<ProjectCategory> = tags
+        .into_iter()
+        .filter(|tag| tag.project_type == project_type)
+        .map(|tag| ProjectCategory {
+            id: tag.name.clone(),
+            name: if tag.header.trim().is_empty() {
+                tag.name.replace(['-', '_'], " ")
+            } else {
+                tag.header
+            },
+            icon_url: tag.icon,
+        })
+        .collect();
+    categories.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    Ok(categories)
+}
+
+pub async fn projects_by_ids(
+    client: &reqwest::Client,
+    ids: &[String],
+) -> Result<Vec<ProjectHit>> {
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .take(64)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let response = client
+        .get("https://api.modrinth.com/v2/projects")
+        .query(&[("ids", serde_json::to_string(&ids)?)])
+        .send()
+        .await?;
+    let projects: Vec<Value> = ensure_success(response, "Projets Modrinth")
+        .await?
+        .json()
+        .await?;
+    Ok(projects
+        .into_iter()
+        .map(|project| ProjectHit {
+            project_id: project["id"].as_str().unwrap_or_default().into(),
+            slug: project["slug"].as_str().unwrap_or_default().into(),
+            title: project["title"].as_str().unwrap_or_default().into(),
+            description: project["description"].as_str().unwrap_or_default().into(),
+            author: project["team"].as_str().unwrap_or_default().into(),
+            icon_url: project["icon_url"].as_str().map(str::to_string),
+            downloads: project["downloads"].as_u64().unwrap_or(0),
+            follows: project["followers"].as_u64().unwrap_or(0),
+            project_type: project["project_type"].as_str().unwrap_or("mod").into(),
+            versions: project["game_versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect(),
+            provider: Some("modrinth".into()),
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{select_version, version_summary};
+    use super::{
+        facet_token, modrinth_project_from_url, push_search_facets, select_version,
+        version_summary,
+    };
+    use crate::models::SearchFilters;
     use crate::content_meta::ContentMetadata;
     use crate::providers::common::installed_content;
     use crate::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn parses_project_ids_from_cdn_urls() {
+        assert_eq!(
+            modrinth_project_from_url(
+                "https://cdn.modrinth.com/data/AABBCCDD/versions/xyz/Pack.mrpack"
+            )
+            .as_deref(),
+            Some("AABBCCDD")
+        );
+        assert!(modrinth_project_from_url("https://github.com/a/b/releases/download/pack.jar")
+            .is_none());
+        assert!(modrinth_project_from_url("https://cdn.modrinth.com/other/x").is_none());
+    }
+
+    #[test]
+    fn builds_search_facets_from_filters() {
+        let filters = SearchFilters {
+            categories: vec!["adventure".into(), "Bad Value".into()],
+            environment: Some("client_only".into()),
+            open_source: Some(true),
+            min_downloads: Some(1000),
+            max_downloads: None,
+        };
+        let mut facets = vec![json!(["project_type:modpack"])];
+        push_search_facets(&mut facets, Some(filters));
+        let rendered = serde_json::to_string(&facets).unwrap();
+        assert!(rendered.contains("categories:adventure"));
+        assert!(!rendered.contains("Bad Value"));
+        assert!(rendered.contains("environment:client_only"));
+        assert!(rendered.contains("open_source:true"));
+        assert!(rendered.contains("downloads:>=1000"));
+        assert_eq!(facets.len(), 5);
+    }
+
+    #[test]
+    fn rejects_invalid_facet_tokens() {
+        assert!(facet_token("  Adventure ").is_some());
+        assert!(facet_token("a b").is_none());
+        assert!(facet_token("").is_none());
+        assert!(facet_token(&"x".repeat(80)).is_none());
+    }
 
     #[test]
     fn includes_primary_file_name() {

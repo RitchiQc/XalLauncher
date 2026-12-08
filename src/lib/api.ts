@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, ExportOptions, ExportReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModrinthVersion, ProjectHit, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, ExportOptions, ExportReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -29,13 +29,16 @@ export const api = {
   stop: (id: string) => invoke<void>("stop_game", { id }),
   running: () => invoke<string[]>("running_games"),
   log: (id: string) => invoke<string>("read_instance_log", { id }),
-  search: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance") => invoke<ProjectHit[]>("search_modrinth", { query, projectType, versionId, loader, offset, index }),
-  searchCurseforge: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance") => invoke<ProjectHit[]>("search_curseforge", { query, projectType, versionId, loader, offset, index }),
+  search: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_modrinth", { query, projectType, versionId, loader, offset, index, filters }),
+  searchCurseforge: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_curseforge", { query, projectType, versionId, loader, offset, index, filters }),
   curseforgeKeyStatus: () => invoke<CurseforgeKeyStatus>("curseforge_key_status"),
   setCurseforgeKey: (key: string) => invoke<CurseforgeKeyStatus>("set_curseforge_api_key", { key }),
   clearCurseforgeKey: () => invoke<CurseforgeKeyStatus>("clear_curseforge_api_key"),
   testCurseforgeKey: () => invoke<void>("test_curseforge_api_key"),
-  searchHorizon: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance") => invoke<ProjectHit[]>("search_horizon", { query, projectType, versionId, loader, offset, index }),
+  searchHorizon: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_horizon", { query, projectType, versionId, loader, offset, index, filters }),
+  categories: (provider: ContentProvider, projectType: string) => invoke<ProjectCategory[]>("list_categories", { provider, projectType }),
+  providerProjects: (provider: ContentProvider, ids: string[]) => invoke<ProjectHit[]>("provider_projects", { provider, ids }),
+  modpackContents: (provider: ContentProvider, projectIds: string[]) => invoke<PackContents[]>("modpack_contents", { provider, projectIds }),
   diagnoseCrash: (instanceId: string) => invoke<CrashReport>("diagnose_crash", { instanceId }),
   projectVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_modrinth_versions", { projectId, instanceId }),
   curseforgeVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_curseforge_versions", { projectId, instanceId }),

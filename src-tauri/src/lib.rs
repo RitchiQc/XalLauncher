@@ -18,6 +18,7 @@ mod models;
 mod modpacks;
 mod modules;
 mod options;
+mod pack_index;
 mod providers;
 mod secrets;
 mod servers;
@@ -113,6 +114,9 @@ pub fn run() {
             providers::horizon::install_horizon_project,
             providers::horizon::install_horizon_modpack,
             providers::cross::cross_provider_matches,
+            pack_index::modpack_contents,
+            pack_index::provider_projects,
+            pack_index::list_categories,
             content::list_content,
             content::toggle_content,
             content::delete_content,

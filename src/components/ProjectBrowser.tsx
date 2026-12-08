@@ -1,17 +1,53 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, PackageSearch, RefreshCw, Search } from "lucide-react";
+import { ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, PackageSearch, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { ModPicker, MAX_REQUIRED_MODS } from "@/components/ModPicker";
+import { ModpackFilters, activeFilterCount } from "@/components/ModpackFilters";
 import { Button, EmptyState, Modal } from "@/components/UI";
 import { api, errorMessage } from "@/lib/api";
 import { formatDate, formatNumber } from "@/lib/format";
 import { confirmCodeExecution, confirmHorizonModpack, confirmHorizonNative } from "@/lib/security";
 import { useLauncher } from "@/state/LauncherContext";
-import type { ContentEntry, ContentProvider, CrossProviderMatch, Instance, ModrinthVersion, ProjectHit, SearchIndex } from "@/types";
+import type { ContentEntry, ContentProvider, CrossProviderMatch, Instance, ModrinthVersion, PackContents, ProjectHit, SearchFilters, SearchIndex } from "@/types";
 
 export type BrowserKind = "mod" | "native-mod" | "modpack" | "resourcepack" | "shader";
 
 const PAGE_SIZE = 24;
+const SCAN_STEP = 24;
+const FILTERS_KEY = "xal-pack-filters";
+const MODS_KEY = "xal-required-mods";
+
+function readFilters(provider: ContentProvider): SearchFilters {
+  try {
+    const stored = localStorage.getItem(`${FILTERS_KEY}-${provider}`);
+    if (!stored) return { categories: [] };
+    const parsed = JSON.parse(stored) as SearchFilters;
+    return {
+      categories: Array.isArray(parsed.categories) ? parsed.categories.slice(0, 6) : [],
+      environment: typeof parsed.environment === "string" ? parsed.environment : undefined,
+      openSource: parsed.openSource === true ? true : undefined,
+      minDownloads: typeof parsed.minDownloads === "number" && parsed.minDownloads > 0 ? parsed.minDownloads : undefined,
+    };
+  } catch {
+    return { categories: [] };
+  }
+}
+
+function readRequiredMods(): Record<string, ProjectHit[]> {
+  try {
+    const stored = localStorage.getItem(MODS_KEY);
+    if (!stored) return {};
+    const parsed = JSON.parse(stored) as Record<string, ProjectHit[]>;
+    const result: Record<string, ProjectHit[]> = {};
+    for (const [provider, mods] of Object.entries(parsed)) {
+      if (Array.isArray(mods)) result[provider] = mods.slice(0, MAX_REQUIRED_MODS);
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
 const sortOptions: { value: SearchIndex; label: string }[] = [
   { value: "relevance", label: "Pertinence" },
   { value: "downloads", label: "Téléchargements" },
@@ -70,6 +106,7 @@ type Props = {
 };
 
 const EMPTY_CONTENT: ContentEntry[] = [];
+const EMPTY_MODS: ProjectHit[] = [];
 
 export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTENT, onContentInstalled, onModpackInstalled }: Props) {
   const { perform, notify } = useLauncher();
@@ -103,6 +140,20 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const sentinel = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const provider: ContentProvider = instance?.loader === "horizon" ? "horizon" : selectedProvider;
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [filters, setFilters] = useState<SearchFilters>(() => readFilters(provider));
+  const [filterVersion, setFilterVersion] = useState("");
+  const [requiredMods, setRequiredMods] = useState<Record<string, ProjectHit[]>>(readRequiredMods);
+  const [requireAll, setRequireAll] = useState(true);
+  const [contents, setContents] = useState<Record<string, PackContents>>({});
+  const [scanLimit, setScanLimit] = useState(SCAN_STEP);
+  const [scanning, setScanning] = useState<{ done: number; total: number }>();
+  const scannedPacks = useRef<Set<string>>(new Set());
+  const previousProvider = useRef(provider);
+  const effectiveVersion = filterVersion || instance?.versionId;
+  const activeFilters = activeFilterCount(filters) ? filters : undefined;
+  const required = requiredMods[provider] ?? EMPTY_MODS;
+  const packFilterActive = kind === "modpack" && required.length > 0;
   const providerLabel = provider === "horizon" ? "Horizon" : provider === "curseforge" ? "CurseForge" : "Modrinth";
   const installedEntries = installedContent.filter((item) => !item.legacy);
   const selectedVersion = versions.find((version) => version.id === selectedVersionId);
@@ -114,6 +165,22 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   };
   const selectedCross = selectedProject ? crossFor(selectedProject) : undefined;
   const selectedVersionInstalled = Boolean(selectedProject && (installedEntries.some((item) => matchesProject(item, selectedProject, provider) && item.versionId === selectedVersionId) || crossVersionInstalled(selectedProject, selectedVersion)));
+  const requiredIds = required.map((mod) => mod.projectId.toLowerCase());
+  const matchCount = (projectId: string) => {
+    const entry = contents[`${provider}:${projectId}`];
+    if (!entry || entry.unavailable) return 0;
+    const included = new Set(entry.projectIds.map((id) => id.toLowerCase()));
+    return requiredIds.filter((id) => included.has(id)).length;
+  };
+  const visible = packFilterActive
+    ? results.filter((project) => {
+      const hits = matchCount(project.projectId);
+      return requireAll ? hits === required.length : hits > 0;
+    })
+    : results;
+  const analysedCount = results.filter((project) => contents[`${provider}:${project.projectId}`]).length;
+  const unavailableCount = results.filter((project) => contents[`${provider}:${project.projectId}`]?.unavailable).length;
+  const filtersActive = activeFilterCount(filters);
 
   useEffect(() => {
     if (provider !== "curseforge") {
@@ -197,10 +264,10 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     if (replace) setLoading(true); else setLoadingMore(true);
     try {
       const page = provider === "horizon"
-        ? await api.searchHorizon(query, kind, instance?.versionId ?? "26.3", instance?.loader ?? "horizon", offset, sort)
+        ? await api.searchHorizon(query, kind, effectiveVersion ?? "26.3", instance?.loader ?? "horizon", offset, sort, activeFilters)
         : provider === "curseforge"
-          ? await api.searchCurseforge(query, kind, instance?.versionId, instance?.loader, offset, sort)
-          : await api.search(query, kind, instance?.versionId, instance?.loader, offset, sort);
+          ? await api.searchCurseforge(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters)
+          : await api.search(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters);
       if (ticket !== request.current) return;
       setResults((items) => {
         if (replace) return page;
@@ -213,7 +280,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     } finally {
       if (ticket === request.current) { setLoading(false); setLoadingMore(false); }
     }
-  }, [query, kind, instance?.versionId, instance?.loader, provider, sort, notify, curseforgeReady]);
+  }, [query, kind, effectiveVersion, instance?.loader, provider, sort, notify, curseforgeReady, activeFilters]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadPage(0, true); }, query ? 350 : 0);
@@ -221,16 +288,51 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   }, [loadPage, query]);
 
   useEffect(() => { localStorage.setItem("xal-sort", sort); }, [sort]);
+  useEffect(() => { localStorage.setItem(`${FILTERS_KEY}-${provider}`, JSON.stringify(filters)); }, [filters, provider]);
+  useEffect(() => { localStorage.setItem(MODS_KEY, JSON.stringify(requiredMods)); }, [requiredMods]);
+
+  useEffect(() => {
+    if (previousProvider.current === provider) return;
+    previousProvider.current = provider;
+    setFilters(readFilters(provider));
+    setScanLimit(SCAN_STEP);
+  }, [provider]);
+
+  useEffect(() => {
+    if (!packFilterActive) return;
+    const targets: string[] = [];
+    for (const project of results.slice(0, scanLimit)) {
+      const key = `${provider}:${project.projectId}`;
+      if (contents[key] || scannedPacks.current.has(key)) continue;
+      scannedPacks.current.add(key);
+      targets.push(project.projectId);
+    }
+    if (!targets.length) return;
+    let cancelled = false;
+    setScanning({ done: 0, total: targets.length });
+    api.modpackContents(provider, targets)
+      .then((list) => {
+        if (cancelled) return;
+        setContents((current) => {
+          const next = { ...current };
+          for (const item of list) next[`${provider}:${item.projectId}`] = item;
+          return next;
+        });
+      })
+      .catch((cause) => { if (!cancelled) notify(errorMessage(cause), "error"); })
+      .finally(() => { if (!cancelled) setScanning(undefined); });
+    return () => { cancelled = true; };
+  }, [packFilterActive, results, scanLimit, provider, contents, notify]);
 
   useEffect(() => {
     const node = sentinel.current;
-    if (!node || loading || loadingMore || !hasMore) return;
+    if (!node || packFilterActive || loading || loadingMore || !hasMore) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries[0]?.isIntersecting) void loadPage(results.length, false);
     }, { rootMargin: "320px" });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMore, loading, loadingMore, results.length, loadPage]);
+  }, [hasMore, loading, loadingMore, results.length, loadPage, packFilterActive]);
 
   async function openVersions(project: ProjectHit) {
     if (kind === "modpack") {
@@ -296,6 +398,12 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     restoreScroll();
   }
 
+  function analyseMore() {
+    const next = scanLimit + SCAN_STEP;
+    setScanLimit(next);
+    if (results.length < next && hasMore && !loading && !loadingMore) void loadPage(results.length, false);
+  }
+
   const showSkeletons = loading && results.length === 0;
 
   return <div className="project-browser" ref={root}>
@@ -303,20 +411,28 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
       <label className="search-field explorer-search"><Search size={20} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Rechercher ${kind === "mod" ? "des mods" : kind === "native-mod" ? "des mods natifs" : kind === "modpack" ? "des modpacks" : kind === "shader" ? "des shaders" : "des resource packs"}…`} /><kbd>{providerLabel}</kbd></label>
       <label className="sort-field" title="Trier les résultats"><ArrowUpDown size={16} /><select aria-label="Trier les résultats" value={sort} onChange={(event) => setSort(event.target.value as SearchIndex)}>{sortOptions.map((option) => <option value={option.value} key={option.value}>{provider === "curseforge" && option.value === "follows" ? "Popularité" : option.label}</option>)}</select></label>
     </div>
+    {kind === "modpack" ? <div className="browser-advanced">
+      <button type="button" className={`chip-toggle ${advancedOpen ? "active" : ""}`} aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}><SlidersHorizontal size={15} />Recherche avancée{filtersActive ? ` · ${filtersActive}` : ""}</button>
+      {required.length ? <span className="provider-note">{required.length}/{MAX_REQUIRED_MODS} mods obligatoires · {requireAll ? "tous requis" : "au moins un"}</span> : null}
+    </div> : null}
+    {kind === "modpack" && advancedOpen ? <ModpackFilters provider={provider} version={filterVersion} onVersionChange={setFilterVersion} filters={filters} onChange={setFilters} /> : null}
+    {kind === "modpack" && advancedOpen ? <ModPicker provider={provider} versionId={effectiveVersion} loader={instance?.loader} selected={required} requireAll={requireAll} onChange={(mods) => setRequiredMods((current) => ({ ...current, [provider]: mods }))} onRequireAllChange={setRequireAll} onNotify={notify} /> : null}
     {instance?.loader !== "horizon" ? <div className="browser-providers"><div className="segmented"><button className={provider === "modrinth" ? "active" : ""} onClick={() => chooseProvider("modrinth")}>Modrinth</button><button className={provider === "curseforge" ? "active" : ""} onClick={() => chooseProvider("curseforge")}>CurseForge</button>{kind === "modpack" ? <button className={provider === "horizon" ? "active" : ""} onClick={() => chooseProvider("horizon")}>Horizon</button> : null}</div>{provider === "curseforge" ? <span className="provider-note">Données et téléchargements fournis par l’API CurseForge</span> : provider === "horizon" ? <span className="provider-note">Registre Horizon · modpacks (.hpack)</span> : null}</div> : null}
     <div className="browser-compatibility">{kind === "modpack" ? "Chaque modpack créera une nouvelle instance isolée." : provider === "horizon" ? `Contenus Horizon compatibles avec Minecraft ${instance?.versionId ?? "26.3"}` : `Contenus compatibles avec Minecraft ${instance?.versionId} · ${instance?.loader}`}</div>
     {provider === "curseforge" && curseforgeChecking ? <div className="panel-loading"><RefreshCw className="spin" />Vérification de la clé CurseForge…</div> : provider === "curseforge" && curseforgeReady === false ? <EmptyState icon={<KeyRound size={32} />} title="Clé API CurseForge requise" description="Ajoutez votre clé personnelle dans les paramètres. Elle reste dans le Coffre d’identification Windows et n’est jamais partagée." action={<Button onClick={() => navigate("/settings")}>Configurer CurseForge</Button>} /> : showSkeletons ? <div className="project-grid">{Array.from({ length: 6 }, (_, index) => <div className="project-card skeleton" key={index} />)}</div> : results.length ? <>
-      <div className="project-grid">{results.map((project) => {
+      <div className="project-grid">{visible.map((project) => {
         const installed = projectInstalled(project);
         return <article className="project-card" key={`${project.provider ?? provider}-${project.projectId}`}>
           <button className="project-icon" onClick={() => void openUrl(projectUrl(project))} title={`Ouvrir sur ${providerLabelFor(project, provider)}`}>{project.iconUrl ? <img src={project.iconUrl} alt="" onError={(event) => { event.currentTarget.style.visibility = "hidden"; }} /> : <PackageSearch />}</button>
-          <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p><div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
+          <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p>{packFilterActive ? <div className="pack-match"><PackageSearch size={12} />{matchCount(project.projectId)}/{required.length} mods requis</div> : null}<div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
           <Button className="project-install" variant={installed ? "secondary" : "primary"} loading={installing === project.projectId && !selectedProject} disabled={kind !== "modpack" && !instance} onClick={() => void openVersions(project)}>{installed ? <Check size={16} /> : <Download size={16} />}{installed ? "Versions" : "Installer"}</Button>
         </article>;
       })}</div>
+      {packFilterActive && !visible.length ? <div className="empty-filtered"><PackageSearch size={22} /><strong>Aucun modpack analysé ne correspond</strong><span>Analysez davantage de packs ou retirez un mod obligatoire.</span></div> : null}
       <div ref={sentinel} className="browser-sentinel" aria-hidden="true" />
       {loadingMore ? <div className="panel-loading"><RefreshCw className="spin" />Chargement de la suite…</div> : null}
       {!loadingMore && hasMore ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(results.length, false)}>Charger plus</Button></div> : null}
+      {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""}…` : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${visible.length} correspondant${visible.length > 1 ? "s" : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span><Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning)}>Analyser {SCAN_STEP} packs de plus</Button></div> : null}
       {showTop ? <div className="browser-top-slot"><button type="button" className="browser-top" title="Remonter en haut" aria-label="Remonter en haut" onClick={() => scroller()?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" })}><ArrowUp size={17} />Remonter en haut</button></div> : null}
     </> : <EmptyState icon={<PackageSearch size={32} />} title="Aucun contenu compatible" description={provider === "horizon" ? (kind === "shader" ? "Aucun shader Horizon compatible avec les lignes d’API servies par ce build. Modifiez votre recherche." : kind === "native-mod" ? "Aucun mod natif Horizon compatible avec ce build. Les versions marquées cassées sont masquées." : "Aucun projet Horizon compatible avec Minecraft 26.3. Modifiez votre recherche.") : "Modifiez votre recherche ou utilisez une instance avec une autre version de Minecraft."} />}
     {selectedProject ? <Modal title={`Installer ${selectedProject.title}`} description="Choisissez la publication compatible avec cette instance." onClose={closeVersions}>

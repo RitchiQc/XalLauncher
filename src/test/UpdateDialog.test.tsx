@@ -74,6 +74,15 @@ describe("UpdateDialog", () => {
     expect(mocks.dismissUpdatePrompt).toHaveBeenCalledOnce();
   });
 
+  it("regroupe les actions du footer pour rester dans le cadre", () => {
+    render(<UpdateDialog />);
+    const footer = screen.getByRole("dialog").querySelector(".update-footer");
+    expect(footer?.querySelector(".update-footer-links")?.textContent).toContain("Notes de version");
+    expect(footer?.querySelector(".update-footer-links")?.textContent).toContain("Ignorer cette version");
+    expect(footer?.querySelector(".update-footer-actions")?.textContent).toContain("Plus tard");
+    expect(footer?.querySelector(".update-footer-actions")?.textContent).toContain("Mettre à jour");
+  });
+
   it("ne rend rien sans mise à jour en attente", () => {
     setContext({ updatePrompt: false });
     render(<UpdateDialog />);

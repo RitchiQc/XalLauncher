@@ -16,6 +16,12 @@ describe("composants UI", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("applique la taille large dédiée aux explorateurs", () => {
+    const { container } = render(<Modal title="Découvrir des modpacks" size="browser" onClose={vi.fn()}>Contenu</Modal>);
+    expect(container.querySelector(".modal")).toHaveClass("modal-browser");
+    expect(container.querySelector(".modal")).not.toHaveClass("modal-wide");
+  });
+
   it("change un interrupteur", () => {
     const change = vi.fn();
     render(<Toggle checked={false} onChange={change} label="Plein écran" />);

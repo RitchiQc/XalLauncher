@@ -201,6 +201,30 @@ export interface ProjectHit {
   provider?: ContentProvider;
 }
 
+export interface SearchFilters {
+  categories: string[];
+  environment?: string;
+  openSource?: boolean;
+  minDownloads?: number;
+  maxDownloads?: number;
+}
+
+export interface ProjectCategory {
+  id: string;
+  name: string;
+  iconUrl?: string;
+}
+
+export interface PackContents {
+  provider: ContentProvider;
+  projectId: string;
+  versionId: string;
+  projectIds: string[];
+  fileNames: string[];
+  unavailable?: string;
+  resolvedAt: string;
+}
+
 export interface ModrinthVersion {
   id: string;
   name: string;

@@ -27,11 +27,15 @@ export function UpdateDialog() {
       {updateProgress !== undefined ? <ProgressBar value={updateProgress} label={updatePhase === "installing" ? "Installation" : "Téléchargement"} /> : null}
       <p className="update-meta">{hint}</p>
     </div>
-    <footer className="modal-footer">
-      <Button variant="ghost" disabled={busy} onClick={() => void openUrl("https://github.com/RitchiQc/XalLauncher/releases/latest")}><ExternalLink size={15} />Notes de version</Button>
-      <Button variant="ghost" disabled={busy} onClick={skipAvailableUpdate}>Ignorer cette version</Button>
-      <Button variant="secondary" disabled={busy} onClick={dismissUpdatePrompt}>Plus tard</Button>
-      <Button loading={busy} disabled={gameRunning} onClick={() => void installUpdate()}><Download size={16} />{updatePhase === "idle" ? "Mettre à jour" : "Installation…"}</Button>
+    <footer className="modal-footer update-footer">
+      <div className="update-footer-links">
+        <Button variant="ghost" disabled={busy} onClick={() => void openUrl("https://github.com/RitchiQc/XalLauncher/releases/latest")}><ExternalLink size={15} />Notes de version</Button>
+        <Button variant="ghost" disabled={busy} onClick={skipAvailableUpdate}>Ignorer cette version</Button>
+      </div>
+      <div className="update-footer-actions">
+        <Button variant="secondary" disabled={busy} onClick={dismissUpdatePrompt}>Plus tard</Button>
+        <Button loading={busy} disabled={gameRunning} onClick={() => void installUpdate()}><Download size={16} />{updatePhase === "idle" ? "Mettre à jour" : "Installation…"}</Button>
+      </div>
     </footer>
   </Modal>;
 }

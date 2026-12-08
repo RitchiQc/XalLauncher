@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectBrowser } from "@/components/ProjectBrowser";
+import { ModPicker } from "@/components/ModPicker";
 import type { ContentEntry, Instance, ModrinthVersion, ProjectHit } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -20,6 +21,10 @@ const mocks = vi.hoisted(() => ({
   installCurseforgeModpack: vi.fn(),
   curseforgeKeyStatus: vi.fn(),
   crossProviderMatches: vi.fn(),
+  categories: vi.fn(),
+  providerProjects: vi.fn(),
+  modpackContents: vi.fn(),
+  versions: vi.fn(),
   perform: vi.fn(),
   notify: vi.fn(),
   onContentInstalled: vi.fn(),
@@ -42,6 +47,10 @@ vi.mock("@/lib/api", () => ({
     installCurseforgeModpack: mocks.installCurseforgeModpack,
     curseforgeKeyStatus: mocks.curseforgeKeyStatus,
     crossProviderMatches: mocks.crossProviderMatches,
+    categories: mocks.categories,
+    providerProjects: mocks.providerProjects,
+    modpackContents: mocks.modpackContents,
+    versions: mocks.versions,
   },
   errorMessage: (error: unknown) => typeof error === "string" ? error : "Erreur",
 }));
@@ -126,6 +135,10 @@ beforeEach(() => {
   mocks.installCurseforgeModpack.mockResolvedValue({ id: "cf-pack", name: "JEI Pack", versionId: "1.21.1", loader: "fabric", color: "#8b5cf6", memoryMin: 512, memoryMax: 4096, resolutionWidth: 1280, resolutionHeight: 720, fullscreen: false, closeOnLaunch: false, jvmArguments: "", createdAt: "2025-03-01T00:00:00Z", totalPlaySeconds: 0 });
   mocks.curseforgeKeyStatus.mockResolvedValue({ configured: true, source: "vault" });
   mocks.crossProviderMatches.mockResolvedValue([]);
+  mocks.categories.mockResolvedValue([]);
+  mocks.providerProjects.mockResolvedValue([]);
+  mocks.modpackContents.mockResolvedValue([]);
+  mocks.versions.mockResolvedValue([]);
   mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
   mocks.onContentInstalled.mockResolvedValue(undefined);
 });
@@ -187,7 +200,7 @@ describe("ProjectBrowser", () => {
 
     renderBrowser(<ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} />);
     expect(await screen.findByText("Mod 0")).toBeInTheDocument();
-    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "mod", "1.21.1", "fabric", 24, "relevance"));
+    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "mod", "1.21.1", "fabric", 24, "relevance", undefined));
     expect(await screen.findByText("Sodium")).toBeInTheDocument();
   });
 
@@ -195,14 +208,14 @@ describe("ProjectBrowser", () => {
     renderBrowser(<ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} />);
     await screen.findByText("Sodium");
     fireEvent.change(screen.getByRole("combobox", { name: "Trier les résultats" }), { target: { value: "downloads" } });
-    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "mod", "1.21.1", "fabric", 0, "downloads"));
+    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "mod", "1.21.1", "fabric", 0, "downloads", undefined));
   });
 
   it("interroge le registre Horizon pour une instance Horizon", async () => {
     renderBrowser(<ProjectBrowser kind="mod" instance={horizonInstance} onContentInstalled={mocks.onContentInstalled} />);
 
     expect(await screen.findByText("Coordinates HUD")).toBeInTheDocument();
-    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "mod", "26.3", "horizon", 0, "relevance");
+    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "mod", "26.3", "horizon", 0, "relevance", undefined);
     expect(mocks.search).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Installer" }));
@@ -221,7 +234,7 @@ describe("ProjectBrowser", () => {
     renderBrowser(<ProjectBrowser kind="native-mod" instance={horizonInstance} onContentInstalled={mocks.onContentInstalled} />);
 
     expect(await screen.findByText("Zoom")).toBeInTheDocument();
-    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "native-mod", "26.3", "horizon", 0, "relevance");
+    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "native-mod", "26.3", "horizon", 0, "relevance", undefined);
     fireEvent.click(screen.getByRole("button", { name: "Installer" }));
     expect(await screen.findByText(/horizon-native-mods/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Installer cette version" }));
@@ -237,7 +250,7 @@ describe("ProjectBrowser", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Horizon" }));
     expect(await screen.findByText("Atomic Industry")).toBeInTheDocument();
-    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "modpack", "26.3", "horizon", 0, "relevance");
+    expect(mocks.searchHorizon).toHaveBeenCalledWith("", "modpack", "26.3", "horizon", 0, "relevance", undefined);
 
     fireEvent.click(screen.getByRole("button", { name: "Installer" }));
 
@@ -253,7 +266,7 @@ describe("ProjectBrowser", () => {
 
     expect(await screen.findByText("JEI")).toBeInTheDocument();
     expect(mocks.curseforgeKeyStatus).toHaveBeenCalled();
-    expect(mocks.searchCurseforge).toHaveBeenCalledWith("", "mod", "1.21.1", "fabric", 0, "relevance");
+    expect(mocks.searchCurseforge).toHaveBeenCalledWith("", "mod", "1.21.1", "fabric", 0, "relevance", undefined);
   });
 
   it("demande la clé CurseForge quand elle n’est pas configurée", async () => {
@@ -343,5 +356,53 @@ describe("ProjectBrowser", () => {
     const button = await screen.findByRole("button", { name: "Remonter en haut" });
     fireEvent.click(button);
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: expect.any(String) });
+  });
+
+  it("filtre les modpacks selon les mods obligatoires mémorisés", async () => {
+    const packA: ProjectHit = { ...project, projectId: "pack-a", slug: "pack-a", title: "Pack A", projectType: "modpack" };
+    const packB: ProjectHit = { ...project, projectId: "pack-b", slug: "pack-b", title: "Pack B", projectType: "modpack" };
+    mocks.search.mockResolvedValue([packA, packB]);
+    mocks.modpackContents.mockImplementation(async (_provider: string, ids: string[]) => ids.map((id) => ({
+      provider: "modrinth" as const,
+      projectId: id,
+      versionId: "v1",
+      projectIds: id === "pack-a" ? ["iris", "sodium"] : ["sodium"],
+      fileNames: [],
+      resolvedAt: "2026-01-01T00:00:00Z",
+    })));
+    localStorage.setItem("xal-required-mods", JSON.stringify({
+      modrinth: [{ projectId: "iris", slug: "iris", title: "Iris", description: "", author: "", downloads: 0, follows: 0, projectType: "mod", versions: [] }],
+    }));
+
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+
+    expect(await screen.findByText("Pack A")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalledWith("modrinth", ["pack-a", "pack-b"]));
+    await waitFor(() => expect(screen.queryByText("Pack B")).not.toBeInTheDocument());
+    expect(screen.getByText("1/1 mods requis")).toBeInTheDocument();
+  });
+
+  it("plafonne la sélection à dix mods obligatoires", () => {
+    const selected: ProjectHit[] = Array.from({ length: 10 }, (_, index) => ({
+      ...project, projectId: `mod-${index}`, slug: `mod-${index}`, title: `Mod ${index}`,
+    }));
+    renderBrowser(<ModPicker provider="modrinth" selected={selected} requireAll onChange={vi.fn()} onRequireAllChange={vi.fn()} />);
+
+    expect(screen.getByText(/Mods obligatoires · 10\/10/)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Rechercher un mod à exiger…")).toBeDisabled();
+    expect(screen.getByText(/Plafond atteint/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Tous requis" })).toHaveClass("active");
+  });
+
+  it("applique les catégories de la recherche avancée", async () => {
+    mocks.categories.mockResolvedValue([{ id: "adventure", name: "Adventure" }]);
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+    await screen.findByText("Sodium");
+
+    fireEvent.click(screen.getByRole("button", { name: /Recherche avancée/ }));
+    expect(mocks.categories).toHaveBeenCalledWith("modrinth", "modpack");
+    fireEvent.click(await screen.findByRole("button", { name: "Adventure" }));
+
+    await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "modpack", undefined, undefined, 0, "relevance", { categories: ["adventure"] }));
   });
 });

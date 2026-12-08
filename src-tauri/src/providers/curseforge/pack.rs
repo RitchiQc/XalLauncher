@@ -16,7 +16,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
@@ -475,6 +475,97 @@ pub async fn install_curseforge_modpack(
         state.store.save_instances(&instances)?;
     }
     Ok(instance)
+}
+
+const MAX_PACK_BYTES: u64 = crate::pack_index::MAX_PACK_BYTES;
+
+pub async fn modpack_project_ids(
+    client: &reqwest::Client,
+    project_id: &str,
+    work_dir: &Path,
+) -> Result<(String, Vec<String>, Vec<String>)> {
+    let key = api_key()?;
+    let project_id = numeric_id(project_id, "Identifiant du projet CurseForge")?;
+    let project: ModResponse = cf_json(
+        client,
+        &key,
+        &format!("{API}/mods/{project_id}"),
+        "Projet CurseForge",
+    )
+    .await?;
+    if project.data.allow_mod_distribution == Some(false) {
+        return Err(AppError::new(
+            "L’auteur de ce modpack interdit le téléchargement via l’API CurseForge",
+        ));
+    }
+    let file_id = project
+        .data
+        .main_file_id
+        .ok_or_else(|| AppError::new("Ce modpack n’expose aucun fichier principal"))?;
+    let file: FileResponse = cf_json(
+        client,
+        &key,
+        &format!("{API}/mods/{project_id}/files/{file_id}"),
+        "Fichier CurseForge",
+    )
+    .await?;
+    let url: DownloadUrlResponse = cf_json(
+        client,
+        &key,
+        &format!("{API}/mods/{project_id}/files/{file_id}/download-url"),
+        "URL de téléchargement CurseForge",
+    )
+    .await?;
+    let url = url
+        .data
+        .filter(|url| url.starts_with("https://"))
+        .ok_or_else(|| {
+            AppError::new("Distribution restreinte : analyse du modpack impossible")
+        })?;
+    if let Ok(response) = client.head(&url).send().await {
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_PACK_BYTES)
+        {
+            return Err(AppError::new(
+                "Archive du modpack trop volumineuse pour être analysée",
+            ));
+        }
+    }
+    let file_name = file.data.file_name.as_str();
+    if file_name.is_empty() || file_name.contains(['/', '\\']) {
+        return Err(AppError::new("Nom d’archive CurseForge dangereux"));
+    }
+    fs::create_dir_all(work_dir)?;
+    let archive = work_dir.join(format!("curseforge-{project_id}-{file_id}.zip"));
+    download_file_with_checksum(
+        client,
+        &url,
+        &archive,
+        None,
+        None,
+        "pack-scan",
+        "Analyse du modpack",
+    )
+    .await?;
+    if fs::metadata(&archive)?.len() > MAX_PACK_BYTES {
+        let _ = fs::remove_file(&archive);
+        return Err(AppError::new(
+            "Archive du modpack trop volumineuse pour être analysée",
+        ));
+    }
+    let mut zip = ZipArchive::new(fs::File::open(&archive)?)?;
+    let (manifest, _) = read_manifest(&mut zip, "")?;
+    drop(zip);
+    let _ = fs::remove_file(&archive);
+    let mut ids: Vec<String> = manifest
+        .files
+        .iter()
+        .map(|file| file.project_id.to_string())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok((file.data.id.to_string(), ids, Vec::new()))
 }
 
 #[cfg(test)]
