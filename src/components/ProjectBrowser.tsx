@@ -14,7 +14,6 @@ import type { ContentEntry, ContentProvider, CrossProviderMatch, Instance, Modri
 export type BrowserKind = "mod" | "native-mod" | "modpack" | "resourcepack" | "shader";
 
 const PAGE_SIZE = 24;
-const SCAN_STEP = 24;
 const FILTERS_KEY = "xal-pack-filters";
 const MODS_KEY = "xal-required-mods";
 
@@ -146,9 +145,9 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [requiredMods, setRequiredMods] = useState<Record<string, ProjectHit[]>>(readRequiredMods);
   const [requireAll, setRequireAll] = useState(true);
   const [contents, setContents] = useState<Record<string, PackContents>>({});
-  const [scanLimit, setScanLimit] = useState(SCAN_STEP);
   const [scanning, setScanning] = useState<{ done: number; total: number }>();
   const scannedPacks = useRef<Set<string>>(new Set());
+  const inFlightPacks = useRef<Set<string>>(new Set());
   const previousProvider = useRef(provider);
   const effectiveVersion = filterVersion || instance?.versionId;
   const activeFilters = activeFilterCount(filters) ? filters : undefined;
@@ -295,24 +294,25 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     if (previousProvider.current === provider) return;
     previousProvider.current = provider;
     setFilters(readFilters(provider));
-    setScanLimit(SCAN_STEP);
   }, [provider]);
 
   useEffect(() => {
-    if (!packFilterActive) return;
+    if (!packFilterActive) { setScanning(undefined); return; }
     const targets: string[] = [];
-    for (const project of results.slice(0, scanLimit)) {
+    const keys: string[] = [];
+    for (const project of results) {
       const key = `${provider}:${project.projectId}`;
-      if (contents[key] || scannedPacks.current.has(key)) continue;
-      scannedPacks.current.add(key);
+      if (scannedPacks.current.has(key) || inFlightPacks.current.has(key)) continue;
+      inFlightPacks.current.add(key);
+      keys.push(key);
       targets.push(project.projectId);
     }
-    if (!targets.length) return;
+    if (!targets.length) { setScanning(undefined); return; }
     let cancelled = false;
     setScanning({ done: 0, total: targets.length });
     api.modpackContents(provider, targets)
       .then((list) => {
-        if (cancelled) return;
+        for (const key of keys) scannedPacks.current.add(key);
         setContents((current) => {
           const next = { ...current };
           for (const item of list) next[`${provider}:${item.projectId}`] = item;
@@ -320,9 +320,12 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
         });
       })
       .catch((cause) => { if (!cancelled) notify(errorMessage(cause), "error"); })
-      .finally(() => { if (!cancelled) setScanning(undefined); });
+      .finally(() => {
+        for (const key of keys) inFlightPacks.current.delete(key);
+        if (!cancelled) setScanning(undefined);
+      });
     return () => { cancelled = true; };
-  }, [packFilterActive, results, scanLimit, provider, contents, notify]);
+  }, [packFilterActive, results, provider, notify]);
 
   useEffect(() => {
     const node = sentinel.current;
@@ -399,9 +402,8 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   }
 
   function analyseMore() {
-    const next = scanLimit + SCAN_STEP;
-    setScanLimit(next);
-    if (results.length < next && hasMore && !loading && !loadingMore) void loadPage(results.length, false);
+    if (loading || loadingMore || scanning || !hasMore) return;
+    void loadPage(results.length, false);
   }
 
   const showSkeletons = loading && results.length === 0;
@@ -431,8 +433,8 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
       {packFilterActive && !visible.length ? <div className="empty-filtered"><PackageSearch size={22} /><strong>Aucun modpack analysé ne correspond</strong><span>Analysez davantage de packs ou retirez un mod obligatoire.</span></div> : null}
       <div ref={sentinel} className="browser-sentinel" aria-hidden="true" />
       {loadingMore ? <div className="panel-loading"><RefreshCw className="spin" />Chargement de la suite…</div> : null}
-      {!loadingMore && hasMore ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(results.length, false)}>Charger plus</Button></div> : null}
-      {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""}…` : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${visible.length} correspondant${visible.length > 1 ? "s" : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span><Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning)}>Analyser {SCAN_STEP} packs de plus</Button></div> : null}
+      {!loadingMore && hasMore && !packFilterActive ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(results.length, false)}>Charger plus</Button></div> : null}
+      {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""}…` : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${visible.length} correspondant${visible.length > 1 ? "s" : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span>{hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore}>Analyser {PAGE_SIZE} packs de plus</Button> : null}</div> : null}
       {showTop ? <div className="browser-top-slot"><button type="button" className="browser-top" title="Remonter en haut" aria-label="Remonter en haut" onClick={() => scroller()?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" })}><ArrowUp size={17} />Remonter en haut</button></div> : null}
     </> : <EmptyState icon={<PackageSearch size={32} />} title="Aucun contenu compatible" description={provider === "horizon" ? (kind === "shader" ? "Aucun shader Horizon compatible avec les lignes d’API servies par ce build. Modifiez votre recherche." : kind === "native-mod" ? "Aucun mod natif Horizon compatible avec ce build. Les versions marquées cassées sont masquées." : "Aucun projet Horizon compatible avec Minecraft 26.3. Modifiez votre recherche.") : "Modifiez votre recherche ou utilisez une instance avec une autre version de Minecraft."} />}
     {selectedProject ? <Modal title={`Installer ${selectedProject.title}`} description="Choisissez la publication compatible avec cette instance." onClose={closeVersions}>
