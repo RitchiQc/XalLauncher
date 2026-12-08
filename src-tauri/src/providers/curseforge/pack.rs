@@ -161,11 +161,7 @@ fn read_manifest(archive: &mut ZipArchive<fs::File>, prefix: &str) -> Result<(Ma
         .map_err(|_| AppError::new("manifest.json CurseForge introuvable"))?;
     let mut content = String::new();
     entry.read_to_string(&mut content)?;
-    let manifest: Manifest = serde_json::from_str(&content)
-        .map_err(|_| AppError::new("manifest.json CurseForge invalide"))?;
-    if !manifest.manifest_type.is_empty() && manifest.manifest_type != "minecraftModpack" {
-        return Err(AppError::new("Ce fichier n’est pas un modpack CurseForge"));
-    }
+    let manifest = parse_manifest(&content)?;
     Ok((manifest, prefix))
 }
 
@@ -558,6 +554,38 @@ pub async fn install_curseforge_modpack(
 
 const MAX_PACK_BYTES: u64 = crate::pack_index::MAX_PACK_BYTES;
 
+fn parse_manifest(content: &str) -> Result<Manifest> {
+    let manifest: Manifest = serde_json::from_str(content)
+        .map_err(|_| AppError::new("manifest.json CurseForge invalide"))?;
+    if !manifest.manifest_type.is_empty() && manifest.manifest_type != "minecraftModpack" {
+        return Err(AppError::new("Ce fichier n’est pas un modpack CurseForge"));
+    }
+    Ok(manifest)
+}
+
+fn manifest_project_ids(manifest: &Manifest) -> Vec<String> {
+    let mut ids: Vec<String> = manifest
+        .files
+        .iter()
+        .map(|file| file.project_id.to_string())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn human_size(bytes: u64) -> String {
+    format!("{:.0} Mio", bytes as f64 / 1_048_576.0)
+}
+
+const MANIFEST_ENTRY: &str = "manifest.json";
+
+/// Analyse un modpack CurseForge en ne lisant que son `manifest.json`.
+///
+/// L'API n'expose pas la liste des fichiers d'un modpack : le manifeste est dans
+/// l'archive. On le lit donc par requêtes `Range` ([`crate::zip_remote`]) au lieu
+/// de télécharger des dizaines ou centaines de Mio, seul repli si le CDN ne
+/// gère pas les requêtes partielles.
 pub async fn modpack_project_ids(
     client: &reqwest::Client,
     project_id: &str,
@@ -577,44 +605,75 @@ pub async fn modpack_project_ids(
             "L’auteur de ce modpack interdit le téléchargement via l’API CurseForge",
         ));
     }
-    let file_id = project
-        .data
-        .main_file_id
-        .ok_or_else(|| AppError::new("Ce modpack n’expose aucun fichier principal"))?;
-    let file: FileResponse = cf_json(
-        client,
-        &key,
-        &format!("{API}/mods/{project_id}/files/{file_id}"),
-        "Fichier CurseForge",
-    )
-    .await?;
+    let file = main_pack_file(client, &key, project_id, &project.data).await?;
+    if !file.is_available {
+        return Err(AppError::new(
+            "Le fichier principal de ce modpack n’est plus disponible sur CurseForge",
+        ));
+    }
+    if file.file_length > MAX_PACK_BYTES {
+        return Err(AppError::new(format!(
+            "Archive du modpack trop volumineuse ({})",
+            human_size(file.file_length)
+        )));
+    }
     let url: DownloadUrlResponse = cf_json(
         client,
         &key,
-        &format!("{API}/mods/{project_id}/files/{file_id}/download-url"),
+        &format!("{API}/mods/{project_id}/files/{}/download-url", file.id),
         "URL de téléchargement CurseForge",
     )
     .await?;
     let url = url
         .data
         .filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| AppError::new("Distribution restreinte : analyse du modpack impossible"))?;
-    if let Ok(response) = client.head(&url).send().await {
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_PACK_BYTES)
-        {
+        .ok_or_else(|| {
+            AppError::new(
+                "Distribution restreinte : l’API CurseForge ne fournit aucune URL pour ce modpack",
+            )
+        })?;
+    let version_id = file.id.to_string();
+    match crate::zip_remote::read_entry(
+        client,
+        &url,
+        &[MANIFEST_ENTRY],
+        crate::pack_index::MAX_INDEX_BYTES,
+    )
+    .await
+    {
+        (_, crate::zip_remote::RemoteOutcome::Found(bytes)) => {
+            let content = String::from_utf8_lossy(&bytes);
+            let manifest = parse_manifest(&content)?;
+            return Ok(PackScan {
+                version_id,
+                project_ids: manifest_project_ids(&manifest),
+                file_names: Vec::new(),
+                blocked_mods: Vec::new(),
+            });
+        }
+        (Some(total), crate::zip_remote::RemoteOutcome::TooLarge) => {
+            return Err(AppError::new(format!(
+                "Manifeste du modpack trop volumineux (archive de {})",
+                human_size(total)
+            )));
+        }
+        (_, crate::zip_remote::RemoteOutcome::MissingEntry) => {
             return Err(AppError::new(
-                "Archive du modpack trop volumineuse pour être analysée",
+                "manifest.json CurseForge introuvable dans l’archive",
             ));
         }
+        _ => {
+            tracing::debug!(
+                "Lecture partielle impossible pour le modpack {project_id} : téléchargement complet"
+            );
+        }
     }
-    let file_name = file.data.file_name.as_str();
+    let file_name = file.file_name.as_str();
     if file_name.is_empty() || file_name.contains(['/', '\\']) {
         return Err(AppError::new("Nom d’archive CurseForge dangereux"));
     }
     fs::create_dir_all(work_dir)?;
-    let archive = work_dir.join(format!("curseforge-{project_id}-{file_id}.zip"));
+    let archive = work_dir.join(format!("curseforge-{project_id}-{}.zip", file.id));
     download_file_with_checksum(
         client,
         &url,
@@ -635,36 +694,11 @@ pub async fn modpack_project_ids(
     let (manifest, _) = read_manifest(&mut zip, "")?;
     drop(zip);
     let _ = fs::remove_file(&archive);
-    let mut ids: Vec<String> = manifest
-        .files
-        .iter()
-        .map(|file| file.project_id.to_string())
-        .collect();
-    ids.sort();
-    ids.dedup();
-    // Détection des mods du manifeste dont l'auteur interdit le téléchargement API :
-    // l'installation complète échouerait, autant l'annoncer dès l'analyse.
-    let mut blocked_mods = Vec::new();
-    let numeric_ids: Vec<u64> = ids.iter().filter_map(|id| id.parse::<u64>().ok()).collect();
-    if !numeric_ids.is_empty() {
-        if let Ok(mods) = bulk_mods(client, &key, &numeric_ids).await {
-            for id in &ids {
-                let Ok(numeric) = id.parse::<u64>() else {
-                    continue;
-                };
-                if let Some(project) = mods.get(&numeric) {
-                    if project.allow_mod_distribution == Some(false) {
-                        blocked_mods.push(blocked_mod(project));
-                    }
-                }
-            }
-        }
-    }
     Ok(PackScan {
-        version_id: file.data.id.to_string(),
-        project_ids: ids,
+        version_id,
+        project_ids: manifest_project_ids(&manifest),
         file_names: Vec::new(),
-        blocked_mods,
+        blocked_mods: Vec::new(),
     })
 }
 

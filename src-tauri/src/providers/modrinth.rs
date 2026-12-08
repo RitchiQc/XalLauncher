@@ -617,13 +617,31 @@ fn modrinth_project_from_url(url: &str) -> Option<String> {
     .then(|| token.to_string())
 }
 
+const MRPACK_INDEX: &str = "modrinth.index.json";
+
+fn projects_from_index(content: &str) -> Result<Vec<String>> {
+    let index: Value = serde_json::from_str(content)
+        .map_err(|_| AppError::new("Manifeste du modpack invalide"))?;
+    let mut ids: Vec<String> = Vec::new();
+    for file in index["files"].as_array().into_iter().flatten() {
+        for download in file["downloads"].as_array().into_iter().flatten() {
+            if let Some(id) = download.as_str().and_then(modrinth_project_from_url) {
+                ids.push(id);
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 fn read_mrpack_projects(archive: &Path) -> Result<Vec<String>> {
     let file = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(file)?;
     let mut candidate: Option<(usize, String)> = None;
     for index in 0..zip.len() {
         let name = zip.by_index(index)?.name()?.to_string();
-        if name == "modrinth.index.json" || name.ends_with("/modrinth.index.json") {
+        if name == MRPACK_INDEX || name.ends_with(&format!("/{MRPACK_INDEX}")) {
             let depth = name.matches('/').count();
             if candidate.as_ref().is_none_or(|(best, _)| depth < *best) {
                 candidate = Some((depth, name));
@@ -642,19 +660,7 @@ fn read_mrpack_projects(archive: &Path) -> Result<Vec<String>> {
     entry
         .take(crate::pack_index::MAX_INDEX_BYTES + 1)
         .read_to_string(&mut content)?;
-    let index: Value = serde_json::from_str(&content)
-        .map_err(|_| AppError::new("Manifeste du modpack invalide"))?;
-    let mut ids: Vec<String> = Vec::new();
-    for file in index["files"].as_array().into_iter().flatten() {
-        for download in file["downloads"].as_array().into_iter().flatten() {
-            if let Some(id) = download.as_str().and_then(modrinth_project_from_url) {
-                ids.push(id);
-            }
-        }
-    }
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    projects_from_index(&content)
 }
 
 pub async fn modpack_project_ids(
@@ -684,14 +690,46 @@ pub async fn modpack_project_ids(
         .filter(|url| url.starts_with("https://"))
         .ok_or_else(|| AppError::new("Archive du modpack non HTTPS"))?
         .to_string();
-    if let Ok(response) = client.head(&url).send().await {
-        if response
-            .content_length()
-            .is_some_and(|length| length > crate::pack_index::MAX_PACK_BYTES)
-        {
+    // La taille est annoncée par l'API Modrinth : aucune requête supplémentaire.
+    if file["size"]
+        .as_u64()
+        .is_some_and(|size| size > crate::pack_index::MAX_PACK_BYTES)
+    {
+        return Err(AppError::new(format!(
+            "Archive du modpack trop volumineuse ({:.0} Mio)",
+            file["size"].as_u64().unwrap_or_default() as f64 / 1_048_576.0
+        )));
+    }
+    match crate::zip_remote::read_entry(
+        client,
+        &url,
+        &[MRPACK_INDEX],
+        crate::pack_index::MAX_INDEX_BYTES,
+    )
+    .await
+    {
+        (_, crate::zip_remote::RemoteOutcome::Found(bytes)) => {
+            let content = String::from_utf8_lossy(&bytes);
+            let ids = projects_from_index(&content)?;
+            return Ok(crate::pack_index::PackScan {
+                version_id,
+                project_ids: ids,
+                file_names: Vec::new(),
+                blocked_mods: Vec::new(),
+            });
+        }
+        (_, crate::zip_remote::RemoteOutcome::TooLarge) => {
+            return Err(AppError::new("Manifeste du modpack trop volumineux"));
+        }
+        (_, crate::zip_remote::RemoteOutcome::MissingEntry) => {
             return Err(AppError::new(
-                "Archive du modpack trop volumineuse pour être analysée",
+                "modrinth.index.json introuvable dans l’archive",
             ));
+        }
+        _ => {
+            tracing::debug!(
+                "Lecture partielle impossible pour le modpack Modrinth {project_id} : téléchargement complet"
+            );
         }
     }
     std::fs::create_dir_all(work_dir)?;

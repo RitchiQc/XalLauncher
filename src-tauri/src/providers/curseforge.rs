@@ -104,6 +104,8 @@ struct CfFile {
     #[serde(default)]
     file_date: String,
     #[serde(default)]
+    file_length: u64,
+    #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
     hashes: Vec<CfHash>,
@@ -152,14 +154,14 @@ async fn response_json<T: DeserializeOwned>(
     action: &str,
 ) -> Result<T> {
     let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
         return Err(AppError::new(
-            "Accès CurseForge refusé : vérifiez la clé API ou la distribution autorisée par l’auteur.",
+            "Clé API CurseForge refusée (401) : vérifiez la clé dans Paramètres > CurseForge.",
         ));
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(AppError::new(
-            "Limite de requêtes CurseForge atteinte. Réessayez dans une minute.",
+            "Limite de débit CurseForge atteinte : réessayez dans une minute.",
         ));
     }
     ensure_success(response, action)
@@ -169,18 +171,60 @@ async fn response_json<T: DeserializeOwned>(
         .map_err(Into::into)
 }
 
+/// Envoie une requête CurseForge en absorbant les limitations de débit.
+///
+/// L'API n'expose aucun en-tête de quota : au-delà de la limite, CloudFront
+/// répond `403 Request blocked` en HTML (parfois `429`). Ces réponses doivent
+/// être retentées, jamais présentées comme une clé invalide.
+const MAX_THROTTLE_ATTEMPTS: u32 = 3;
+
+async fn cf_call<F>(build: F, key: &str, action: &str) -> Result<reqwest::Response>
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    let mut attempt = 0_u32;
+    loop {
+        let response = build()
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .send()
+            .await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::FORBIDDEN
+        {
+            let body = response.text().await.unwrap_or_default();
+            let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || body.contains("Request blocked")
+                || body.contains("403 ERROR")
+                || body.contains("CloudFront");
+            if throttled && attempt < MAX_THROTTLE_ATTEMPTS {
+                attempt += 1;
+                let wait = std::time::Duration::from_millis(1500 * 2_u64.pow(attempt));
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            if throttled {
+                return Err(AppError::new(
+                    "Limite de débit CurseForge atteinte : réessayez dans une minute.",
+                ));
+            }
+            let detail: String = body.chars().take(200).collect();
+            return Err(AppError::new(format!(
+                "{action} : accès refusé (403). Vérifiez la clé API ou la distribution autorisée par l’auteur. {detail}"
+            )));
+        }
+        return Ok(response);
+    }
+}
+
 async fn cf_json<T: DeserializeOwned>(
     client: &reqwest::Client,
     key: &str,
     url: &str,
     action: &str,
 ) -> Result<T> {
-    let response = client
-        .get(url)
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .send()
-        .await?;
+    let response = cf_call(|| client.get(url), key, action).await?;
     response_json(response, action).await
 }
 
@@ -191,13 +235,8 @@ async fn cf_query<T: DeserializeOwned>(
     query: &[(&str, String)],
     action: &str,
 ) -> Result<T> {
-    let response = client
-        .get(format!("{API}{path}"))
-        .query(query)
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .send()
-        .await?;
+    let url = format!("{API}{path}");
+    let response = cf_call(|| client.get(&url).query(query), key, action).await?;
     response_json(response, action).await
 }
 
@@ -208,13 +247,8 @@ pub(crate) async fn cf_post_json<T: DeserializeOwned>(
     body: &Value,
     action: &str,
 ) -> Result<T> {
-    let response = client
-        .post(format!("{API}{path}"))
-        .json(body)
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .send()
-        .await?;
+    let url = format!("{API}{path}");
+    let response = cf_call(|| client.post(&url).json(body), key, action).await?;
     response_json(response, action).await
 }
 
@@ -1057,6 +1091,7 @@ mod tests {
             display_name: Some("JEI 19.0".into()),
             release_type: 2,
             file_date: "2025-03-01T00:00:00Z".into(),
+            file_length: 1_048_576,
             game_versions: vec!["1.21.1".into(), "Fabric".into(), "Client".into()],
             hashes: Vec::new(),
             dependencies: Vec::new(),

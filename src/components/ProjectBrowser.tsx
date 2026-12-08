@@ -135,18 +135,39 @@ function prefersReducedMotion(): boolean {
 }
 
 type PackState = "pending" | "matched" | "unmatched" | "blocked" | "unavailable";
-type PackRow = { project: ProjectHit; state: PackState; hits: number; reason?: string; blockedMods: BlockedMod[] };
+type PackRow = { project: ProjectHit; state: PackState; hits: number; reason?: string; reasonKind?: string; blockedMods: BlockedMod[] };
 
-function packRank(state: PackState): number {
-  return state === "matched" ? 0 : state === "pending" ? 1 : state === "unmatched" ? 2 : 3;
+function reasonLabel(kind?: string): string {
+  switch (kind) {
+    case "too_large":
+      return "Archive trop volumineuse";
+    case "quota":
+      return "Limite de débit CurseForge";
+    case "restricted":
+      return "Bloqué par l’auteur";
+    default:
+      return "Erreur d’analyse";
+  }
 }
 
 function packStatusLabel(row: PackRow, required: number, requireAll: boolean): string {
   if (row.state === "pending") return "Analyse du manifeste…";
-  if (row.state === "blocked") return "Téléchargement bloqué par l’auteur";
-  if (row.state === "unavailable") return "Analyse impossible";
-  if (row.state === "unmatched") return requireAll ? "Ne contient pas tous les mods requis" : "Ne contient aucun mod requis";
-  return `${row.hits}/${required} mods requis`;
+  if (row.state === "matched") return `${row.hits}/${required} mods requis`;
+  if (row.state === "blocked") return "Bloqué par l’auteur";
+  if (row.state === "unavailable") return reasonLabel(row.reasonKind);
+  return requireAll ? "Il manque des mods requis" : "Ne contient aucun mod requis";
+}
+
+function summarizeFailures(rows: PackRow[]): { label: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (row.state !== "unavailable" && row.state !== "blocked") continue;
+    const label = reasonLabel(row.reasonKind);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((left, right) => right.count - left.count);
 }
 
 type Props = {
@@ -205,6 +226,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [filterVersion, setFilterVersion] = useState("");
   const [requiredMods, setRequiredMods] = useState<Record<string, ProjectHit[]>>(readRequiredMods);
   const [requireAll, setRequireAll] = useState(true);
+  const [onlyMatches, setOnlyMatches] = useState(() => localStorage.getItem("xal-only-matches") === "1");
   const [contents, setContents] = useState<Record<string, PackContents>>(() => {
     const initial: Record<string, PackContents> = {};
     for (const [key, value] of PACK_CONTENTS_CACHE) initial[key] = value;
@@ -256,15 +278,22 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
         : entry.unavailable
           ? (entry.unavailableKind === "restricted" ? "blocked" : "unavailable")
           : (requireAll ? hits === required.length : hits > 0) ? "matched" : "unmatched";
-    return { project, state, hits, reason: entry?.unavailable, blockedMods: entry?.blockedMods ?? [] };
+    return {
+      project,
+      state,
+      hits,
+      reason: entry?.unavailable,
+      reasonKind: entry?.unavailableKind,
+      blockedMods: entry?.blockedMods ?? [],
+    };
   });
-  const visible = packFilterActive
-    ? [...rows].sort((left, right) => packRank(left.state) - packRank(right.state))
-    : rows;
-  const matchedCount = rows.filter((row) => row.state === "matched").length;
+  const matchedRows = rows.filter((row) => row.state === "matched");
+  const otherRows = rows.filter((row) => row.state !== "matched");
+  const matchedCount = matchedRows.length;
   const pendingCount = rows.filter((row) => row.state === "pending").length;
   const unavailableCount = rows.filter((row) => row.state === "unavailable" || row.state === "blocked").length;
   const analysedCount = rows.length - pendingCount - unavailableCount;
+  const failureSummary = summarizeFailures(rows);
   const filtersActive = activeFilterCount(filters);
 
   useEffect(() => { signatureRef.current = signature; }, [signature]);
@@ -415,6 +444,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   }, [signature, query]);
 
   useEffect(() => { localStorage.setItem("xal-sort", sort); }, [sort]);
+  useEffect(() => { localStorage.setItem("xal-only-matches", onlyMatches ? "1" : "0"); }, [onlyMatches]);
   useEffect(() => { localStorage.setItem(`${FILTERS_KEY}-${provider}`, JSON.stringify(filters)); }, [filters, provider]);
   useEffect(() => { localStorage.setItem(MODS_KEY, JSON.stringify(requiredMods)); }, [requiredMods]);
 
@@ -650,6 +680,27 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
 
   const showSkeletons = loading && results.length === 0;
 
+  function renderCard(row: PackRow) {
+    const project = row.project;
+    const installed = projectInstalled(project);
+    const blockedDownload = project.distributionBlocked === true;
+    return <article className={`project-card ${row.state}`} key={`${project.provider ?? provider}-${project.projectId}`}>
+      <button className="project-icon" onClick={() => void openUrl(projectUrl(project))} title={`Ouvrir sur ${providerLabelFor(project, provider)}`}>{project.iconUrl ? <img src={project.iconUrl} alt="" onError={(event) => { event.currentTarget.style.visibility = "hidden"; }} /> : <PackageSearch />}</button>
+      <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p>
+        {packFilterActive ? <div className={`pack-match ${row.state}`} title={row.reason ?? undefined}>
+          {row.state === "pending" ? <RefreshCw size={12} className="spin" /> : row.state === "blocked" ? <Lock size={12} /> : row.state === "unavailable" ? <AlertTriangle size={12} /> : <PackageSearch size={12} />}
+          <span>{packStatusLabel(row, required.length, requireAll)}</span>
+          {row.state === "unavailable" || row.state === "blocked" ? <button type="button" className="pack-retry" onClick={() => retryPack(project)}>Réessayer</button> : null}
+        </div> : null}
+        {row.blockedMods.length ? <div className="pack-match blocked" title={row.blockedMods.map((mod) => mod.name).join(", ")}><Lock size={12} /><span>{row.blockedMods.length} mod{row.blockedMods.length > 1 ? "s" : ""} non téléchargeable{row.blockedMods.length > 1 ? "s" : ""}</span></div> : null}
+        {blockedDownload ? <div className="pack-match blocked" title="L’auteur interdit le téléchargement via l’API CurseForge"><Lock size={12} /><span>Téléchargement API indisponible</span></div> : null}
+        <div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
+      {blockedDownload
+        ? <Button className="project-install" variant="secondary" title="Ouvrir la page CurseForge pour télécharger manuellement" onClick={() => void openUrl(projectUrl(project))}><ExternalLink size={16} />Ouvrir sur CurseForge</Button>
+        : <Button className="project-install" variant={installed ? "secondary" : "primary"} loading={installing === project.projectId && !selectedProject} disabled={kind !== "modpack" && !instance} onClick={() => void openVersions(project)}>{installed ? <Check size={16} /> : <Download size={16} />}{installed ? "Versions" : "Installer"}</Button>}
+    </article>;
+  }
+
   return <div className="project-browser" ref={root}>
     <div className="browser-toolbar">
       <label className="search-field explorer-search"><Search size={20} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Rechercher ${kind === "mod" ? "des mods" : kind === "native-mod" ? "des mods natifs" : kind === "modpack" ? "des modpacks" : kind === "shader" ? "des shaders" : "des resource packs"}…`} /><kbd>{providerLabel}</kbd></label>
@@ -664,27 +715,19 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     {instance?.loader !== "horizon" ? <div className="browser-providers"><div className="segmented"><button className={provider === "modrinth" ? "active" : ""} onClick={() => chooseProvider("modrinth")}>Modrinth</button><button className={provider === "curseforge" ? "active" : ""} onClick={() => chooseProvider("curseforge")}>CurseForge</button>{kind === "modpack" ? <button className={provider === "horizon" ? "active" : ""} onClick={() => chooseProvider("horizon")}>Horizon</button> : null}</div>{provider === "curseforge" ? <span className="provider-note">Données et téléchargements fournis par l’API CurseForge</span> : provider === "horizon" ? <span className="provider-note">Registre Horizon · modpacks (.hpack)</span> : null}</div> : null}
     <div className="browser-compatibility">{kind === "modpack" ? "Chaque modpack créera une nouvelle instance isolée." : provider === "horizon" ? `Contenus Horizon compatibles avec Minecraft ${instance?.versionId ?? "26.3"}` : `Contenus compatibles avec Minecraft ${instance?.versionId} · ${instance?.loader}`}</div>
     {provider === "curseforge" && curseforgeChecking ? <div className="panel-loading"><RefreshCw className="spin" />Vérification de la clé CurseForge…</div> : provider === "curseforge" && curseforgeReady === false ? <EmptyState icon={<KeyRound size={32} />} title="Clé API CurseForge requise" description="Ajoutez votre clé personnelle dans les paramètres. Elle reste dans le Coffre d’identification Windows et n’est jamais partagée." action={<Button onClick={() => navigate("/settings")}>Configurer CurseForge</Button>} /> : showSkeletons ? <div className="project-grid">{Array.from({ length: 6 }, (_, index) => <div className="project-card skeleton" key={index} />)}</div> : results.length ? <>
-      <div className="project-grid">{visible.map((row) => {
-        const project = row.project;
-        const installed = projectInstalled(project);
-        const blockedDownload = project.distributionBlocked === true;
-        return <article className="project-card" key={`${project.provider ?? provider}-${project.projectId}`}>
-          <button className="project-icon" onClick={() => void openUrl(projectUrl(project))} title={`Ouvrir sur ${providerLabelFor(project, provider)}`}>{project.iconUrl ? <img src={project.iconUrl} alt="" onError={(event) => { event.currentTarget.style.visibility = "hidden"; }} /> : <PackageSearch />}</button>
-          <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p>
-            {packFilterActive ? <div className={`pack-match ${row.state}`} title={row.reason ?? undefined}>
-              {row.state === "pending" ? <RefreshCw size={12} className="spin" /> : row.state === "blocked" ? <Lock size={12} /> : row.state === "unavailable" ? <AlertTriangle size={12} /> : <PackageSearch size={12} />}
-              <span>{packStatusLabel(row, required.length, requireAll)}</span>
-              {row.state === "unavailable" || row.state === "blocked" ? <button type="button" className="pack-retry" onClick={() => retryPack(project)}>Réessayer</button> : null}
-            </div> : null}
-            {row.blockedMods.length ? <div className="pack-match blocked" title={row.blockedMods.map((mod) => mod.name).join(", ")}><Lock size={12} /><span>{row.blockedMods.length} mod{row.blockedMods.length > 1 ? "s" : ""} non téléchargeable{row.blockedMods.length > 1 ? "s" : ""}</span></div> : null}
-            {blockedDownload ? <div className="pack-match blocked" title="L’auteur interdit le téléchargement via l’API CurseForge"><Lock size={12} /><span>Téléchargement API indisponible</span></div> : null}
-            <div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
-          {blockedDownload
-            ? <Button className="project-install" variant="secondary" title="Ouvrir la page CurseForge pour télécharger manuellement" onClick={() => void openUrl(projectUrl(project))}><ExternalLink size={16} />Ouvrir sur CurseForge</Button>
-            : <Button className="project-install" variant={installed ? "secondary" : "primary"} loading={installing === project.projectId && !selectedProject} disabled={kind !== "modpack" && !instance} onClick={() => void openVersions(project)}>{installed ? <Check size={16} /> : <Download size={16} />}{installed ? "Versions" : "Installer"}</Button>}
-        </article>;
-      })}</div>
-      {packFilterActive && !matchedCount && !pendingCount && !scanning ? <div className="empty-filtered"><PackageSearch size={22} /><strong>Aucun modpack analysé ne correspond</strong><span>Analysez davantage de packs ou retirez un mod obligatoire.</span></div> : null}
+      {packFilterActive ? <>
+        <div className="result-section">
+          <div className="result-section-head"><h4><Check size={13} />Contiennent vos mods</h4><span className="provider-note">{matchedCount}</span></div>
+          {matchedRows.length
+            ? <div className="project-grid">{matchedRows.map(renderCard)}</div>
+            : <p className="provider-note">{scanning ? "Analyse des manifestes en cours…" : "Aucun modpack analysé ne contient encore ces mods."}</p>}
+        </div>
+        {otherRows.length && !onlyMatches ? <div className="result-section muted">
+          <div className="result-section-head"><h4>Autres résultats</h4><span className="provider-note">{otherRows.length}</span></div>
+          {failureSummary.length ? <p className="provider-note failure-summary">{failureSummary.map((item) => `${item.count} ${item.label}`).join(" · ")}</p> : null}
+          <div className="project-grid">{otherRows.map(renderCard)}</div>
+        </div> : null}
+      </> : <div className="project-grid">{rows.map(renderCard)}</div>}
       <div ref={sentinel} className="browser-sentinel" aria-hidden="true" />
       {loadingMore ? <div className="panel-loading"><RefreshCw className="spin" />Chargement de la suite…</div> : null}
       {!loadingMore && hasMore && !packFilterActive ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(resultsRef.current.length, false)}>Charger plus</Button></div> : null}
@@ -692,6 +735,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
         ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""} · ${scanning.done}/${scanning.total}`
         : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${matchedCount} correspondant${matchedCount > 1 ? "s" : ""}${pendingCount ? ` · ${pendingCount} en attente` : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span>
         <div className="pack-scan-actions">
+          <label className="check-row compact-check pack-only-matches"><input type="checkbox" checked={onlyMatches} onChange={(event) => setOnlyMatches(event.target.checked)} /><span><strong>Correspondants seulement</strong></span></label>
           {unavailableCount && !scanning ? <Button variant="ghost" onClick={retryFailed}><RefreshCw size={15} />Réessayer les échecs</Button> : null}
           {hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore}>Analyser {PAGE_SIZE} packs de plus</Button> : null}
         </div>

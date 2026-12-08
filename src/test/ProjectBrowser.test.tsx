@@ -209,6 +209,7 @@ describe("ProjectBrowser", () => {
     const firstPage = Array.from({ length: 24 }, (_, index) => ({
       ...project, projectId: `mod-${index}`, slug: `mod-${index}`, title: `Mod ${index}`,
     }));
+    mocks.search.mockReset();
     mocks.search.mockResolvedValueOnce(firstPage).mockResolvedValueOnce([project]);
 
     renderBrowser(<ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} />);
@@ -430,13 +431,15 @@ describe("ProjectBrowser", () => {
 
     renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
 
+    await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     expect(await screen.findByText("Pack A")).toBeInTheDocument();
     await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalledWith("modrinth", ["pack-a", "pack-b"]));
     // Un pack qui ne correspond pas reste affiché, avec son statut : plus de cartes qui disparaissent.
-    expect(await screen.findByText("Ne contient pas tous les mods requis")).toBeInTheDocument();
+    expect(await screen.findByText("Il manque des mods requis")).toBeInTheDocument();
     expect(screen.getByText("1/1 mods requis")).toBeInTheDocument();
-    const titles = Array.from(document.querySelectorAll(".project-title h3")).map((node) => node.textContent);
-    expect(titles.indexOf("Pack A")).toBeLessThan(titles.indexOf("Pack B"));
+    // Les correspondants sont regroupés tout en haut, dans leur propre section.
+    const titles = Array.from(document.querySelectorAll(".result-section:not(.muted) .project-title h3")).map((node) => node.textContent);
+    expect(titles).toEqual(["Pack A"]);
   });
 
   it("garde les modpacks visibles pendant l'analyse et signale les échecs", async () => {
@@ -453,19 +456,43 @@ describe("ProjectBrowser", () => {
 
     renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
 
+    await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     expect(await screen.findByText("Pack A")).toBeInTheDocument();
     expect(screen.getByText("Pack B")).toBeInTheDocument();
-    expect(await screen.findByText("Téléchargement bloqué par l’auteur")).toBeInTheDocument();
+    expect((await screen.findAllByText("Bloqué par l’auteur")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Réessayer" }));
     await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalledTimes(2));
   });
 
+  it("masque les autres résultats quand on ne veut que les correspondants", async () => {
+    const packA: ProjectHit = { ...project, projectId: "pack-a", slug: "pack-a", title: "Pack A", projectType: "modpack" };
+    const packB: ProjectHit = { ...project, projectId: "pack-b", slug: "pack-b", title: "Pack B", projectType: "modpack" };
+    mocks.search.mockResolvedValue([packA, packB]);
+    mocks.modpackContents.mockResolvedValue([
+      { provider: "modrinth" as const, projectId: "pack-a", versionId: "v1", projectIds: ["iris"], fileNames: [], resolvedAt: "2026-01-01T00:00:00Z" },
+      { provider: "modrinth" as const, projectId: "pack-b", versionId: "v1", projectIds: ["sodium"], fileNames: [], resolvedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    localStorage.setItem("xal-required-mods", JSON.stringify({
+      modrinth: [{ projectId: "iris", slug: "iris", title: "Iris", description: "", author: "", downloads: 0, follows: 0, projectType: "mod", versions: [] }],
+    }));
+
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+    await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalled());
+    expect(await screen.findByText("Pack B")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Correspondants seulement/ }));
+
+    await waitFor(() => expect(screen.queryByText("Pack B")).not.toBeInTheDocument());
+    expect(screen.getByText("Pack A")).toBeInTheDocument();
+  });
+
   it("restaure les pages déjà chargées quand on revient sur une recherche connue", async () => {
     const firstPage = Array.from({ length: 24 }, (_, index) => ({
       ...project, projectId: `mod-${index}`, slug: `mod-${index}`, title: `Mod ${index}`,
     }));
+    mocks.search.mockReset();
     mocks.search.mockResolvedValueOnce(firstPage).mockResolvedValue([]);
 
     renderBrowser(<ProjectBrowser kind="mod" instance={instance} onContentInstalled={mocks.onContentInstalled} />);

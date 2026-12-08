@@ -200,6 +200,15 @@
 .mod-result small{color:var(--muted);font-size:8px;margin-top:2px}
 .pack-scan{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:6px 0 12px}
 .pack-scan-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pack-only-matches{font-size:9px;white-space:nowrap}
+.result-section{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}
+.result-section-head{display:flex;align-items:center;gap:8px}
+.result-section-head h4{display:flex;align-items:center;gap:6px;margin:0;font-size:11px;letter-spacing:.02em;color:var(--text)}
+.result-section.muted .result-section-head h4{color:var(--muted)}
+.result-section.muted .project-card{opacity:.82}
+.failure-summary{color:#e8a13c}
+.project-card.pending .project-icon{opacity:.75}
+.project-card.unavailable,.project-card.blocked{opacity:.86}
 .pack-match{display:inline-flex;align-items:center;gap:5px;margin-bottom:8px;padding:3px 7px;border-radius:6px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-size:8px}
 .pack-match.pending{background:color-mix(in srgb,var(--muted) 12%,transparent);color:var(--muted)}
 .pack-match.unmatched{background:color-mix(in srgb,var(--muted) 10%,transparent);color:var(--muted)}

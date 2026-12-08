@@ -26,6 +26,7 @@ mod storage;
 mod store;
 mod transfer;
 mod versions;
+mod zip_remote;
 
 use std::collections::HashMap;
 use std::process::Child;

@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
-pub(crate) const MAX_PACK_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_PACK_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
 const CACHE_TTL_SECONDS: u64 = 30 * 86_400;
+/// Un échec d'analyse est mémorisé quelques minutes : cela évite de marteler
+/// l'API (quota CurseForge) tout en permettant une nouvelle tentative rapide.
+const FAILURE_TTL_SECONDS: u64 = 30 * 60;
 const MAX_PACKS_PER_CALL: usize = 48;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,18 +103,58 @@ fn cache_file(store: &Store, provider: &str, project_id: &str) -> PathBuf {
     ))
 }
 
-pub(crate) fn read_cached(store: &Store, provider: &str, project_id: &str) -> Option<PackContents> {
+fn read_cached_with_ttl(
+    store: &Store,
+    provider: &str,
+    project_id: &str,
+    ttl: u64,
+) -> Option<PackContents> {
     let path = cache_file(store, provider, project_id);
     let fresh = std::fs::metadata(&path)
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|elapsed| elapsed.as_secs() < CACHE_TTL_SECONDS);
+        .is_some_and(|elapsed| elapsed.as_secs() < ttl);
     if !fresh {
         return None;
     }
     let contents: PackContents = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    (contents.project_id == project_id && !contents.version_id.is_empty()).then_some(contents)
+    (contents.project_id == project_id).then_some(contents)
+}
+
+pub(crate) fn read_cached(store: &Store, provider: &str, project_id: &str) -> Option<PackContents> {
+    read_cached_with_ttl(store, provider, project_id, CACHE_TTL_SECONDS)
+        .filter(|contents| !contents.version_id.is_empty() && contents.unavailable.is_none())
+}
+
+fn read_cached_failure(store: &Store, provider: &str, project_id: &str) -> Option<PackContents> {
+    read_cached_with_ttl(store, provider, project_id, FAILURE_TTL_SECONDS)
+        .filter(|contents| contents.unavailable.is_some())
+}
+
+fn log_scan(
+    store: &Store,
+    provider: &str,
+    project_id: &str,
+    elapsed: std::time::Duration,
+    outcome: &str,
+) {
+    let directory = store.root().join("logs");
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let line = format!(
+        "{} {provider} {project_id} {}ms {outcome}\n",
+        chrono::Utc::now().to_rfc3339(),
+        elapsed.as_millis()
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("pack-scan.log"))
+    {
+        let _ = std::io::Write::write_all(&mut file, line.as_bytes());
+    }
 }
 
 pub(crate) fn write_cached(store: &Store, contents: &PackContents) -> Result<()> {
@@ -129,6 +172,12 @@ pub(crate) fn write_cached(store: &Store, contents: &PackContents) -> Result<()>
 }
 
 async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> PackContents {
+    // Un échec récent est réutilisé tel quel : inutile de re-télécharger ou de
+    // re-solliciter l'API (quota). « Réessayer » côté interface purge l'entrée.
+    if let Some(cached) = read_cached_failure(&state.store, provider, project_id) {
+        return cached;
+    }
+    let started = std::time::Instant::now();
     let work = work_dir(&state.store);
     let _ = std::fs::create_dir_all(&work);
     let outcome = match provider {
@@ -155,21 +204,41 @@ async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> Pack
             if let Err(error) = write_cached(&state.store, &contents) {
                 tracing::warn!("Cache des modpacks : {error}");
             }
+            log_scan(
+                &state.store,
+                provider,
+                project_id,
+                started.elapsed(),
+                &format!("ok:{}", contents.project_ids.len()),
+            );
             contents
         }
         Err(error) => {
             let message = error.to_string();
-            PackContents {
+            let kind = classify_unavailable(&message).to_string();
+            let contents = PackContents {
                 provider: provider.to_string(),
                 project_id: project_id.to_string(),
                 version_id: String::new(),
                 project_ids: Vec::new(),
                 file_names: Vec::new(),
-                unavailable_kind: Some(classify_unavailable(&message).to_string()),
-                unavailable: Some(message),
+                unavailable_kind: Some(kind.clone()),
+                unavailable: Some(message.clone()),
                 blocked_mods: Vec::new(),
                 resolved_at,
+            };
+            if let Err(error) = write_cached(&state.store, &contents) {
+                tracing::warn!("Cache des modpacks : {error}");
             }
+            let short: String = message.chars().take(140).collect();
+            log_scan(
+                &state.store,
+                provider,
+                project_id,
+                started.elapsed(),
+                &format!("{kind}: {short}"),
+            );
+            contents
         }
     }
 }
@@ -207,12 +276,18 @@ pub async fn modpack_contents(
     }
     let total = pending.len() as u64;
     if total > 0 {
-        let concurrency = state
-            .store
-            .settings()
-            .map(|settings| settings.download_concurrency)
-            .unwrap_or(4)
-            .clamp(1, 4);
+        // CurseForge : l'API limite le débit sans prévenir (403 CloudFront) et
+        // chaque pack coûte plusieurs requêtes. On analyse donc en série.
+        let concurrency = if provider == "curseforge" {
+            1
+        } else {
+            state
+                .store
+                .settings()
+                .map(|settings| settings.download_concurrency)
+                .unwrap_or(2)
+                .clamp(1, 3)
+        };
         let completed = Arc::new(AtomicU64::new(0));
         let state_ref: &crate::AppState = &state;
         let provider_ref: &str = &provider;
@@ -268,7 +343,9 @@ pub async fn list_pack_contents(
         let Some(project_id) = rest.strip_suffix(".json") else {
             continue;
         };
-        if let Some(contents) = read_cached(&state.store, &provider, project_id) {
+        if let Some(contents) = read_cached(&state.store, &provider, project_id)
+            .or_else(|| read_cached_failure(&state.store, &provider, project_id))
+        {
             results.push(contents);
         }
     }
