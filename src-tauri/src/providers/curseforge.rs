@@ -454,6 +454,58 @@ pub async fn search_curseforge(
         .collect())
 }
 
+fn slug_token(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+#[tauri::command]
+pub async fn search_curseforge_by_slug(
+    slug: String,
+    project_type: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<ProjectHit>> {
+    let slug = slug_token(&slug);
+    if slug.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = api_key()?;
+    let class = class_id(&project_type)?;
+    let params = vec![
+        ("gameId", GAME_ID.to_string()),
+        ("classId", class.to_string()),
+        ("slug", slug),
+        ("pageSize", "10".to_string()),
+    ];
+    let response: SearchResponse = cf_query(
+        &state.client,
+        &key,
+        "/mods/search",
+        &params,
+        "Recherche CurseForge par slug",
+    )
+    .await?;
+    Ok(response
+        .data
+        .into_iter()
+        .map(|project| project_hit(project, &project_type))
+        .collect())
+}
+
 fn numeric_id(value: &str, label: &str) -> Result<u64> {
     value
         .parse::<u64>()
@@ -894,10 +946,18 @@ pub async fn list_categories(
 #[cfg(test)]
 mod tests {
     use super::{
-        class_id, is_game_version, loader_token, project_type_from_class, sort_field,
+        class_id, is_game_version, loader_token, project_type_from_class, slug_token, sort_field,
         version_summary, CfFile,
     };
     use crate::models::Loader;
+
+    #[test]
+    fn normalizes_slug_tokens() {
+        assert_eq!(slug_token("Create"), "create");
+        assert_eq!(slug_token("  Create Crafts & Additions "), "create-crafts-additions");
+        assert_eq!(slug_token("create_deco"), "create-deco");
+        assert_eq!(slug_token("!!!"), "");
+    }
 
     #[test]
     fn maps_curseforge_classes_and_loaders() {

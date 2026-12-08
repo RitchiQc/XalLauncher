@@ -9,6 +9,7 @@ import type { ContentEntry, Instance, ModrinthVersion, ProjectHit } from "@/type
 const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   searchCurseforge: vi.fn(),
+  searchCurseforgeBySlug: vi.fn(),
   searchHorizon: vi.fn(),
   projectVersions: vi.fn(),
   curseforgeVersions: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("@/lib/api", () => ({
   api: {
     search: mocks.search,
     searchCurseforge: mocks.searchCurseforge,
+    searchCurseforgeBySlug: mocks.searchCurseforgeBySlug,
     searchHorizon: mocks.searchHorizon,
     projectVersions: mocks.projectVersions,
     curseforgeVersions: mocks.curseforgeVersions,
@@ -124,6 +126,7 @@ beforeEach(() => {
   });
   mocks.search.mockResolvedValue([project]);
   mocks.searchCurseforge.mockResolvedValue([curseforgeProject]);
+  mocks.searchCurseforgeBySlug.mockResolvedValue([]);
   mocks.searchHorizon.mockResolvedValue([horizonProject]);
   mocks.projectVersions.mockResolvedValue(versions);
   mocks.curseforgeVersions.mockResolvedValue(curseforgeVersions);
@@ -404,5 +407,35 @@ describe("ProjectBrowser", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Adventure" }));
 
     await waitFor(() => expect(mocks.search).toHaveBeenLastCalledWith("", "modpack", undefined, undefined, 0, "relevance", { categories: ["adventure"] }));
+  });
+
+  it("filtre les résultats CurseForge hors sujet et récupère le mod par slug", async () => {
+    const noise: ProjectHit[] = [
+      { ...curseforgeProject, projectId: "111", slug: "mob-capture", title: "Mob Capture & Ally", description: "Capture mobs", author: "WADYASI" },
+      { ...curseforgeProject, projectId: "222", slug: "apotheosis-workbench", title: "Apotheosis Workbench", description: "Table", author: "max888" },
+    ];
+    const create: ProjectHit = { ...curseforgeProject, projectId: "328085", slug: "create", title: "Create", description: "Aesthetic technology", author: "simibubi" };
+    mocks.searchCurseforge.mockResolvedValue(noise);
+    mocks.searchCurseforgeBySlug.mockResolvedValue([create]);
+
+    renderBrowser(<ModPicker provider="curseforge" selected={[]} requireAll onChange={vi.fn()} onRequireAllChange={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText("Rechercher un mod à exiger…"), { target: { value: "create" } });
+
+    expect(await screen.findByText("Create")).toBeInTheDocument();
+    expect(screen.queryByText("Mob Capture & Ally")).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.searchCurseforgeBySlug).toHaveBeenCalledWith("create", "mod"));
+  });
+
+  it("affiche une note quand CurseForge ne renvoie aucune correspondance pertinente", async () => {
+    mocks.searchCurseforge.mockResolvedValue([
+      { ...curseforgeProject, projectId: "111", slug: "mob-capture", title: "Mob Capture & Ally", description: "Capture mobs", author: "WADYASI" },
+    ]);
+    mocks.searchCurseforgeBySlug.mockResolvedValue([]);
+
+    renderBrowser(<ModPicker provider="curseforge" selected={[]} requireAll onChange={vi.fn()} onRequireAllChange={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText("Rechercher un mod à exiger…"), { target: { value: "create" } });
+
+    expect(await screen.findByText(/ne renvoie pas de correspondance pertinente/)).toBeInTheDocument();
+    expect(screen.queryByText("Mob Capture & Ally")).not.toBeInTheDocument();
   });
 });

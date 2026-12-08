@@ -102,6 +102,7 @@ pub fn run() {
             providers::modrinth::list_modrinth_versions,
             providers::modrinth::install_modrinth_project,
             providers::curseforge::search_curseforge,
+            providers::curseforge::search_curseforge_by_slug,
             providers::curseforge::list_curseforge_versions,
             providers::curseforge::install_curseforge_project,
             providers::curseforge::curseforge_key_status,

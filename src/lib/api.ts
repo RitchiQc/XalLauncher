@@ -31,6 +31,7 @@ export const api = {
   log: (id: string) => invoke<string>("read_instance_log", { id }),
   search: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_modrinth", { query, projectType, versionId, loader, offset, index, filters }),
   searchCurseforge: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_curseforge", { query, projectType, versionId, loader, offset, index, filters }),
+  searchCurseforgeBySlug: (slug: string, projectType: string) => invoke<ProjectHit[]>("search_curseforge_by_slug", { slug, projectType }),
   curseforgeKeyStatus: () => invoke<CurseforgeKeyStatus>("curseforge_key_status"),
   setCurseforgeKey: (key: string) => invoke<CurseforgeKeyStatus>("set_curseforge_api_key", { key }),
   clearCurseforgeKey: () => invoke<CurseforgeKeyStatus>("clear_curseforge_api_key"),
