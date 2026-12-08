@@ -266,7 +266,9 @@ fn sort_field(index: Option<&str>) -> Option<u64> {
         Some("downloads") => Some(6),
         Some("follows") => Some(2),
         Some("newest") | Some("updated") => Some(3),
-        _ => None,
+        // L'API CurseForge ignore searchFilter tant qu'aucun sortField n'est fourni :
+        // la pertinence est mappée sur Popularity (2) pour obtenir des résultats valides.
+        _ => Some(2),
     }
 }
 
@@ -432,10 +434,19 @@ pub async fn search_curseforge(
     {
         params.push(("categoryId", category.to_string()));
     }
-    if !query.trim().is_empty() {
+    let query_empty = query.trim().is_empty();
+    if !query_empty {
         params.push(("searchFilter", query));
     }
-    if let Some(field) = sort_field(index.as_deref()) {
+    let relevance = matches!(index.as_deref(), Some("relevance") | None);
+    // En navigation de modpacks (requête vide, tri pertinence), privilégier les packs
+    // les plus téléchargés : ce sont ceux qui contiennent le plus de mods courants.
+    let sort = if relevance && project_type == "modpack" && query_empty {
+        Some(6)
+    } else {
+        sort_field(index.as_deref())
+    };
+    if let Some(field) = sort {
         params.push(("sortField", field.to_string()));
         params.push(("sortOrder", "desc".into()));
     }
@@ -978,7 +989,9 @@ mod tests {
         assert_eq!(sort_field(Some("downloads")), Some(6));
         assert_eq!(sort_field(Some("follows")), Some(2));
         assert_eq!(sort_field(Some("newest")), Some(3));
-        assert_eq!(sort_field(Some("relevance")), None);
+        // La pertinence doit toujours fournir un sortField, sinon l'API ignore searchFilter.
+        assert_eq!(sort_field(Some("relevance")), Some(2));
+        assert_eq!(sort_field(None), Some(2));
     }
 
     #[test]
