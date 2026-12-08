@@ -17,6 +17,27 @@ const PAGE_SIZE = 24;
 const FILTERS_KEY = "xal-pack-filters";
 const MODS_KEY = "xal-required-mods";
 
+// Cache mémoire au niveau module : survit au démontage/remontage du composant.
+// Évite de relancer l'analyse quand on ferme/rouvre le dialogue ou change d'onglet.
+const PACK_CONTENTS_CACHE = new Map<string, PackContents>();
+const PACK_INFLIGHT_PACKS = new Set<string>();
+const PACK_CACHE_MAX = 4000;
+
+export function resetPackContentsCache() {
+  PACK_CONTENTS_CACHE.clear();
+  PACK_INFLIGHT_PACKS.clear();
+}
+
+function prunePackCache() {
+  let overflow = PACK_CONTENTS_CACHE.size - PACK_CACHE_MAX;
+  if (overflow <= 0) return;
+  for (const key of PACK_CONTENTS_CACHE.keys()) {
+    if (overflow <= 0) break;
+    PACK_CONTENTS_CACHE.delete(key);
+    overflow -= 1;
+  }
+}
+
 function readFilters(provider: ContentProvider): SearchFilters {
   try {
     const stored = localStorage.getItem(`${FILTERS_KEY}-${provider}`);
@@ -144,10 +165,13 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [filterVersion, setFilterVersion] = useState("");
   const [requiredMods, setRequiredMods] = useState<Record<string, ProjectHit[]>>(readRequiredMods);
   const [requireAll, setRequireAll] = useState(true);
-  const [contents, setContents] = useState<Record<string, PackContents>>({});
+  const [contents, setContents] = useState<Record<string, PackContents>>(() => {
+    const initial: Record<string, PackContents> = {};
+    for (const [key, value] of PACK_CONTENTS_CACHE) initial[key] = value;
+    return initial;
+  });
   const [scanning, setScanning] = useState<{ done: number; total: number }>();
-  const scannedPacks = useRef<Set<string>>(new Set());
-  const inFlightPacks = useRef<Set<string>>(new Set());
+  const [hydrated, setHydrated] = useState(false);
   const previousProvider = useRef(provider);
   const effectiveVersion = filterVersion || instance?.versionId;
   const activeFilters = activeFilterCount(filters) ? filters : undefined;
@@ -296,36 +320,72 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     setFilters(readFilters(provider));
   }, [provider]);
 
+  // Hydratation depuis le cache disque (backend) : réaffiche instantanément les
+  // modpacks déjà analysés, y compris après un redémarrage complet de l'app.
+  useEffect(() => {
+    if (!packFilterActive) { setHydrated(true); return; }
+    let cancelled = false;
+    setHydrated(false);
+    api.listPackContents(provider)
+      .then((list) => {
+        if (cancelled || !list.length) return;
+        setContents((current) => {
+          const next = { ...current };
+          for (const item of list) {
+            const key = `${item.provider}:${item.projectId}`;
+            if (!PACK_CONTENTS_CACHE.has(key)) PACK_CONTENTS_CACHE.set(key, item);
+            next[key] = item;
+          }
+          prunePackCache();
+          return next;
+        });
+      })
+      .catch(() => { /* cache absent : le scan prendra le relais */ })
+      .finally(() => { if (!cancelled) setHydrated(true); });
+    return () => { cancelled = true; };
+  }, [packFilterActive, provider]);
+
   useEffect(() => {
     if (!packFilterActive) { setScanning(undefined); return; }
+    if (!hydrated) return;
     const targets: string[] = [];
-    const keys: string[] = [];
+    const pendingKeys: string[] = [];
     for (const project of results) {
       const key = `${provider}:${project.projectId}`;
-      if (scannedPacks.current.has(key) || inFlightPacks.current.has(key)) continue;
-      inFlightPacks.current.add(key);
-      keys.push(key);
+      if (PACK_CONTENTS_CACHE.has(key) || PACK_INFLIGHT_PACKS.has(key)) continue;
+      PACK_INFLIGHT_PACKS.add(key);
+      pendingKeys.push(key);
       targets.push(project.projectId);
     }
-    if (!targets.length) { setScanning(undefined); return; }
+    if (!targets.length) {
+      if (PACK_INFLIGHT_PACKS.size === 0) setScanning(undefined);
+      return;
+    }
     let cancelled = false;
     setScanning({ done: 0, total: targets.length });
     api.modpackContents(provider, targets)
       .then((list) => {
-        for (const key of keys) scannedPacks.current.add(key);
+        for (const key of pendingKeys) PACK_INFLIGHT_PACKS.delete(key);
+        for (const item of list) {
+          const key = `${item.provider}:${item.projectId}`;
+          PACK_CONTENTS_CACHE.set(key, item);
+        }
+        prunePackCache();
         setContents((current) => {
           const next = { ...current };
-          for (const item of list) next[`${provider}:${item.projectId}`] = item;
+          for (const item of list) next[`${item.provider}:${item.projectId}`] = item;
           return next;
         });
       })
-      .catch((cause) => { if (!cancelled) notify(errorMessage(cause), "error"); })
+      .catch((cause) => {
+        for (const key of pendingKeys) PACK_INFLIGHT_PACKS.delete(key);
+        if (!cancelled) notify(errorMessage(cause), "error");
+      })
       .finally(() => {
-        for (const key of keys) inFlightPacks.current.delete(key);
-        if (!cancelled) setScanning(undefined);
+        if (PACK_INFLIGHT_PACKS.size === 0) setScanning(undefined);
       });
     return () => { cancelled = true; };
-  }, [packFilterActive, results, provider, notify]);
+  }, [packFilterActive, results, provider, notify, hydrated]);
 
   useEffect(() => {
     const node = sentinel.current;

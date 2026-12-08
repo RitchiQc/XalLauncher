@@ -116,6 +116,7 @@ pub fn run() {
             providers::horizon::install_horizon_modpack,
             providers::cross::cross_provider_matches,
             pack_index::modpack_contents,
+            pack_index::list_pack_contents,
             pack_index::provider_projects,
             pack_index::list_categories,
             content::list_content,

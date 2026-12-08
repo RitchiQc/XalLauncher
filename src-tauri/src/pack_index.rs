@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter};
 
 pub(crate) const MAX_PACK_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
-const CACHE_TTL_SECONDS: u64 = 7 * 86_400;
+const CACHE_TTL_SECONDS: u64 = 30 * 86_400;
 const MAX_PACKS_PER_CALL: usize = 48;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +187,38 @@ pub async fn modpack_contents(
             .collect()
             .await;
         results.extend(scanned);
+    }
+    Ok(results)
+}
+
+/// Renvoie tout le cache disque encore frais pour un fournisseur, en une passe.
+/// Permet au frontend de réafficher instantanément les modpacks déjà analysés
+/// (même après un redémarrage complet) sans relancer d'analyse.
+#[tauri::command]
+pub async fn list_pack_contents(
+    provider: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<PackContents>> {
+    let provider = ensure_provider(&provider)?;
+    let dir = cache_dir(&state.store);
+    let prefix = format!("{}-", safe_token(&provider));
+    let mut results = Vec::new();
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(results),
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(project_id) = rest.strip_suffix(".json") else {
+            continue;
+        };
+        if let Some(contents) = read_cached(&state.store, &provider, project_id) {
+            results.push(contents);
+        }
     }
     Ok(results)
 }

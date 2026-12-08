@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProjectBrowser } from "@/components/ProjectBrowser";
+import { ProjectBrowser, resetPackContentsCache } from "@/components/ProjectBrowser";
 import { ModPicker } from "@/components/ModPicker";
 import type { ContentEntry, Instance, ModrinthVersion, ProjectHit } from "@/types";
 
@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   categories: vi.fn(),
   providerProjects: vi.fn(),
   modpackContents: vi.fn(),
+  listPackContents: vi.fn(),
   versions: vi.fn(),
   perform: vi.fn(),
   notify: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("@/lib/api", () => ({
     categories: mocks.categories,
     providerProjects: mocks.providerProjects,
     modpackContents: mocks.modpackContents,
+    listPackContents: mocks.listPackContents,
     versions: mocks.versions,
   },
   errorMessage: (error: unknown) => typeof error === "string" ? error : "Erreur",
@@ -116,6 +118,7 @@ afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  resetPackContentsCache();
   vi.stubGlobal("IntersectionObserver", class {
     private callback: IntersectionObserverCallback;
     constructor(callback: IntersectionObserverCallback) { this.callback = callback; }
@@ -141,6 +144,7 @@ beforeEach(() => {
   mocks.categories.mockResolvedValue([]);
   mocks.providerProjects.mockResolvedValue([]);
   mocks.modpackContents.mockResolvedValue([]);
+  mocks.listPackContents.mockResolvedValue([]);
   mocks.versions.mockResolvedValue([]);
   mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
   mocks.onContentInstalled.mockResolvedValue(undefined);

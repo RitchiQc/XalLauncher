@@ -40,6 +40,7 @@ export const api = {
   categories: (provider: ContentProvider, projectType: string) => invoke<ProjectCategory[]>("list_categories", { provider, projectType }),
   providerProjects: (provider: ContentProvider, ids: string[]) => invoke<ProjectHit[]>("provider_projects", { provider, ids }),
   modpackContents: (provider: ContentProvider, projectIds: string[]) => invoke<PackContents[]>("modpack_contents", { provider, projectIds }),
+  listPackContents: (provider: ContentProvider) => invoke<PackContents[]>("list_pack_contents", { provider }),
   diagnoseCrash: (instanceId: string) => invoke<CrashReport>("diagnose_crash", { instanceId }),
   projectVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_modrinth_versions", { projectId, instanceId }),
   curseforgeVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_curseforge_versions", { projectId, instanceId }),
