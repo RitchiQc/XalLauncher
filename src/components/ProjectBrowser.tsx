@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AlertTriangle, ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, Lock, PackageSearch, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, Lock, PackageSearch, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { ModPicker, MAX_REQUIRED_MODS } from "@/components/ModPicker";
 import { ModpackFilters, activeFilterCount } from "@/components/ModpackFilters";
 import { Button, EmptyState, Modal } from "@/components/UI";
@@ -14,6 +14,9 @@ import type { BlockedMod, ContentEntry, ContentProvider, CrossProviderMatch, Cur
 export type BrowserKind = "mod" | "native-mod" | "modpack" | "resourcepack" | "shader";
 
 const PAGE_SIZE = 24;
+// Budget de la recherche automatique des correspondants (nombre de pages).
+// CurseForge est limité par son quota et analysé en série.
+const AUTO_SCAN_PAGES: Record<ContentProvider, number> = { modrinth: 20, curseforge: 10, horizon: 20 };
 const SCAN_CHUNK = 24;
 const FILTERS_KEY = "xal-pack-filters";
 const MODS_KEY = "xal-required-mods";
@@ -198,7 +201,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [curseforgeReady, setCurseforgeReady] = useState<boolean>();
   const [curseforgeChecking, setCurseforgeChecking] = useState(false);
   const [results, setResults] = useState<ProjectHit[]>([]);
-  const [, setPages] = useState(0);
+  const [pages, setPages] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -227,6 +230,9 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [requiredMods, setRequiredMods] = useState<Record<string, ProjectHit[]>>(readRequiredMods);
   const [requireAll, setRequireAll] = useState(true);
   const [onlyMatches, setOnlyMatches] = useState(() => localStorage.getItem("xal-only-matches") === "1");
+  const [manualOnly, setManualOnly] = useState(() => localStorage.getItem("xal-only-matches-manual") === "1");
+  const [autoStopped, setAutoStopped] = useState(false);
+  const [autoExtraPages, setAutoExtraPages] = useState(0);
   const [contents, setContents] = useState<Record<string, PackContents>>(() => {
     const initial: Record<string, PackContents> = {};
     for (const [key, value] of PACK_CONTENTS_CACHE) initial[key] = value;
@@ -295,6 +301,14 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const analysedCount = rows.length - pendingCount - unavailableCount;
   const failureSummary = summarizeFailures(rows);
   const filtersActive = activeFilterCount(filters);
+  const autoBudget = (AUTO_SCAN_PAGES[provider] ?? 20) + autoExtraPages;
+  const autoActive = packFilterActive && onlyMatches && !autoStopped;
+  const autoRunning = autoActive && hasMore && pages < autoBudget;
+  const autoBudgetReached = packFilterActive && onlyMatches && hasMore && pages >= autoBudget;
+  const extendAutoSearch = () => {
+    if (autoBudgetReached) setAutoExtraPages((value) => value + (AUTO_SCAN_PAGES[provider] ?? 20));
+    setAutoStopped(false);
+  };
 
   useEffect(() => { signatureRef.current = signature; }, [signature]);
 
@@ -445,6 +459,21 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
 
   useEffect(() => { localStorage.setItem("xal-sort", sort); }, [sort]);
   useEffect(() => { localStorage.setItem("xal-only-matches", onlyMatches ? "1" : "0"); }, [onlyMatches]);
+  useEffect(() => {
+    localStorage.setItem("xal-only-matches-manual", manualOnly ? "1" : "0");
+  }, [manualOnly]);
+
+  // Le filtre « correspondants seulement » n'a de sens qu'avec des mods choisis :
+  // il s'active donc automatiquement au premier mod, sauf choix explicite inverse.
+  useEffect(() => {
+    if (!packFilterActive) {
+      if (manualOnly) setManualOnly(false);
+      return;
+    }
+    if (!manualOnly) setOnlyMatches(true);
+  }, [packFilterActive, manualOnly]);
+
+  useEffect(() => { setAutoStopped(false); setAutoExtraPages(0); }, [signature, onlyMatches]);
   useEffect(() => { localStorage.setItem(`${FILTERS_KEY}-${provider}`, JSON.stringify(filters)); }, [filters, provider]);
   useEffect(() => { localStorage.setItem(MODS_KEY, JSON.stringify(requiredMods)); }, [requiredMods]);
 
@@ -479,6 +508,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     return () => { cancelled = true; };
   }, [packFilterActive, provider]);
 
+  // Analyse des modpacks déjà chargés (par paquets, reprise sur erreur).
   useEffect(() => {
     if (!packFilterActive) { setScanning(undefined); return; }
     if (!hydrated) return;
@@ -540,6 +570,20 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     })();
     return () => { cancelled = true; };
   }, [packFilterActive, results, provider, notify, hydrated, retryToken]);
+
+  // Recherche automatique : tant que « Correspondants seulement » est actif, on
+  // charge les pages suivantes et on analyse les nouveaux packs, dans la limite
+  // du budget, pour ne pas « sauter » les correspondants situés plus loin dans
+  // le tri choisi (pertinence, téléchargements…).
+  useEffect(() => {
+    if (!packFilterActive || !onlyMatches || autoStopped) return;
+    if (loading || loadingMore || scanning) return;
+    if (!hasMore || pages >= autoBudget) return;
+    const timer = window.setTimeout(() => {
+      void loadPageRef.current(resultsRef.current.length, false);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [packFilterActive, onlyMatches, autoStopped, loading, loadingMore, scanning, hasMore, pages, autoBudget, results.length]);
 
   useEffect(() => {
     const node = sentinel.current;
@@ -708,6 +752,10 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     </div>
     {kind === "modpack" ? <div className="browser-advanced">
       <button type="button" className={`chip-toggle ${advancedOpen ? "active" : ""}`} aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}><SlidersHorizontal size={15} />Recherche avancée{filtersActive ? ` · ${filtersActive}` : ""}</button>
+      <label className={`check-row compact-check pack-only-matches ${packFilterActive ? "" : "is-disabled"}`} title={packFilterActive ? "N'afficher que les modpacks contenant vos mods obligatoires" : "Ajoutez au moins un mod obligatoire pour activer ce filtre"}>
+        <input type="checkbox" checked={packFilterActive && onlyMatches} disabled={!packFilterActive} onChange={(event) => { setManualOnly(true); setOnlyMatches(event.target.checked); }} />
+        <span><strong>Correspondants seulement</strong></span>
+      </label>
       {required.length ? <span className="provider-note">{required.length}/{MAX_REQUIRED_MODS} mods obligatoires · {requireAll ? "tous requis" : "au moins un"}</span> : null}
     </div> : null}
     {kind === "modpack" && advancedOpen ? <ModpackFilters provider={provider} version={filterVersion} onVersionChange={setFilterVersion} filters={filters} onChange={setFilters} /> : null}
@@ -733,11 +781,14 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
       {!loadingMore && hasMore && !packFilterActive ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(resultsRef.current.length, false)}>Charger plus</Button></div> : null}
       {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning
         ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""} · ${scanning.done}/${scanning.total}`
-        : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${matchedCount} correspondant${matchedCount > 1 ? "s" : ""}${pendingCount ? ` · ${pendingCount} en attente` : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span>
+        : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${matchedCount} correspondant${matchedCount > 1 ? "s" : ""}${pendingCount ? ` · ${pendingCount} en attente` : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}
+        {autoRunning ? ` · recherche auto ${pages}/${autoBudget} pages` : ""}
+        {autoBudgetReached ? ` · limite de ${autoBudget} pages atteinte` : ""}</span>
         <div className="pack-scan-actions">
-          <label className="check-row compact-check pack-only-matches"><input type="checkbox" checked={onlyMatches} onChange={(event) => setOnlyMatches(event.target.checked)} /><span><strong>Correspondants seulement</strong></span></label>
+          {autoRunning ? <Button variant="ghost" onClick={() => setAutoStopped(true)}><X size={15} />Arrêter</Button> : null}
+          {onlyMatches && (autoStopped || autoBudgetReached) && hasMore ? <Button variant="secondary" onClick={extendAutoSearch} disabled={loadingMore}><RefreshCw size={15} />{autoStopped ? "Reprendre" : "Poursuivre"}</Button> : null}
           {unavailableCount && !scanning ? <Button variant="ghost" onClick={retryFailed}><RefreshCw size={15} />Réessayer les échecs</Button> : null}
-          {hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore}>Analyser {PAGE_SIZE} packs de plus</Button> : null}
+          {hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore || autoRunning}>Analyser {PAGE_SIZE} packs de plus</Button> : null}
         </div>
       </div> : null}
       {showTop ? <div className="browser-top-slot"><button type="button" className="browser-top" title="Remonter en haut" aria-label="Remonter en haut" onClick={() => scroller()?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" })}><ArrowUp size={17} />Remonter en haut</button></div> : null}

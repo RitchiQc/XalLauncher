@@ -413,7 +413,7 @@ describe("ProjectBrowser", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: expect.any(String) });
   });
 
-  it("filtre les modpacks selon les mods obligatoires mémorisés", async () => {
+  it("active « Correspondants seulement » dès qu'un mod est mémorisé", async () => {
     const packA: ProjectHit = { ...project, projectId: "pack-a", slug: "pack-a", title: "Pack A", projectType: "modpack" };
     const packB: ProjectHit = { ...project, projectId: "pack-b", slug: "pack-b", title: "Pack B", projectType: "modpack" };
     mocks.search.mockResolvedValue([packA, packB]);
@@ -434,12 +434,49 @@ describe("ProjectBrowser", () => {
     await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     expect(await screen.findByText("Pack A")).toBeInTheDocument();
     await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalledWith("modrinth", ["pack-a", "pack-b"]));
-    // Un pack qui ne correspond pas reste affiché, avec son statut : plus de cartes qui disparaissent.
+
+    // Le filtre est coché automatiquement et masque les non-correspondants.
+    const filter = screen.getByRole("checkbox", { name: /Correspondants seulement/ });
+    expect(filter).toBeChecked();
+    expect(screen.queryByText("Pack B")).not.toBeInTheDocument();
+
+    // Décoché volontairement : les autres packs réapparaissent avec leur statut.
+    fireEvent.click(filter);
     expect(await screen.findByText("Il manque des mods requis")).toBeInTheDocument();
+    expect(screen.getByText("Pack B")).toBeInTheDocument();
     expect(screen.getByText("1/1 mods requis")).toBeInTheDocument();
-    // Les correspondants sont regroupés tout en haut, dans leur propre section.
-    const titles = Array.from(document.querySelectorAll(".result-section:not(.muted) .project-title h3")).map((node) => node.textContent);
-    expect(titles).toEqual(["Pack A"]);
+  });
+
+  it("désactive « Correspondants seulement » quand aucun mod n'est choisi", async () => {
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+    await waitFor(() => expect(mocks.search).toHaveBeenCalled());
+    expect(screen.getByRole("checkbox", { name: /Correspondants seulement/ })).toBeDisabled();
+  });
+
+  it("charge automatiquement les pages suivantes pour trouver les correspondants", async () => {
+    const firstPage = Array.from({ length: 24 }, (_, index) => ({
+      ...project, projectId: `pack-${index}`, slug: `pack-${index}`, title: `Pack ${index}`, projectType: "modpack",
+    }));
+    const secondPage: ProjectHit[] = [{ ...project, projectId: "target", slug: "target", title: "Pack Cible", projectType: "modpack" }];
+    mocks.search.mockReset();
+    mocks.search.mockResolvedValueOnce(firstPage).mockResolvedValue(secondPage);
+    mocks.modpackContents.mockImplementation(async (_provider: string, ids: string[]) => ids.map((id) => ({
+      provider: "modrinth" as const,
+      projectId: id,
+      versionId: "v1",
+      projectIds: id === "target" ? ["iris"] : ["sodium"],
+      fileNames: [],
+      resolvedAt: "2026-01-01T00:00:00Z",
+    })));
+    localStorage.setItem("xal-required-mods", JSON.stringify({
+      modrinth: [{ projectId: "iris", slug: "iris", title: "Iris", description: "", author: "", downloads: 0, follows: 0, projectType: "mod", versions: [] }],
+    }));
+
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+
+    // Sans aucun clic : la page suivante est demandée puis le correspondant apparaît.
+    await waitFor(() => expect(mocks.search).toHaveBeenCalledWith("", "modpack", undefined, undefined, 24, "relevance", undefined));
+    expect(await screen.findByText("Pack Cible")).toBeInTheDocument();
   });
 
   it("garde les modpacks visibles pendant l'analyse et signale les échecs", async () => {
@@ -458,7 +495,9 @@ describe("ProjectBrowser", () => {
 
     await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     expect(await screen.findByText("Pack A")).toBeInTheDocument();
-    expect(screen.getByText("Pack B")).toBeInTheDocument();
+    // Le filtre auto-masque les non-correspondants : on le décoche pour inspecter les échecs.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Correspondants seulement/ }));
+    expect(await screen.findByText("Pack B")).toBeInTheDocument();
     expect((await screen.findAllByText("Bloqué par l’auteur")).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
 
@@ -480,10 +519,15 @@ describe("ProjectBrowser", () => {
 
     renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
     await waitFor(() => expect(mocks.modpackContents).toHaveBeenCalled());
+    const filter = await screen.findByRole("checkbox", { name: /Correspondants seulement/ });
+    expect(filter).toBeChecked();
+    expect(await screen.findByText("Pack A")).toBeInTheDocument();
+    expect(screen.queryByText("Pack B")).not.toBeInTheDocument();
+
+    // Décocher réaffiche les autres résultats, recocher les masque à nouveau.
+    fireEvent.click(filter);
     expect(await screen.findByText("Pack B")).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole("checkbox", { name: /Correspondants seulement/ }));
-
     await waitFor(() => expect(screen.queryByText("Pack B")).not.toBeInTheDocument());
     expect(screen.getByText("Pack A")).toBeInTheDocument();
   });

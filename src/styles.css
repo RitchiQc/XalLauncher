@@ -201,6 +201,7 @@
 .pack-scan{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:6px 0 12px}
 .pack-scan-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pack-only-matches{font-size:9px;white-space:nowrap}
+.pack-only-matches.is-disabled{opacity:.5;cursor:not-allowed}
 .result-section{display:flex;flex-direction:column;gap:10px;margin-bottom:18px}
 .result-section-head{display:flex;align-items:center;gap:8px}
 .result-section-head h4{display:flex;align-items:center;gap:6px;margin:0;font-size:11px;letter-spacing:.02em;color:var(--text)}

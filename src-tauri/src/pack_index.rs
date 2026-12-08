@@ -285,8 +285,8 @@ pub async fn modpack_contents(
                 .store
                 .settings()
                 .map(|settings| settings.download_concurrency)
-                .unwrap_or(2)
-                .clamp(1, 3)
+                .unwrap_or(4)
+                .clamp(2, 6)
         };
         let completed = Arc::new(AtomicU64::new(0));
         let state_ref: &crate::AppState = &state;
