@@ -1,10 +1,10 @@
+use crate::content_meta::ContentMetadata;
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::{ensure_success, get_json};
 use crate::models::{
     ContentEntry, Loader, ProgressEvent, ProjectCategory, ProjectHit, SearchFilters,
 };
-use crate::content_meta::ContentMetadata;
 use crate::providers::common;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,7 @@ pub async fn search_modrinth(
             project_type: hit.project_type,
             versions: hit.versions,
             provider: Some("modrinth".into()),
+            distribution_blocked: false,
         })
         .collect())
 }
@@ -388,13 +389,8 @@ pub async fn install_modrinth_project(
     .buffer_unordered(concurrency)
     .try_collect::<Vec<_>>()
     .await?;
-    if let Err(error) = crate::providers::cross::remove_duplicates(
-        &state,
-        &instance_id,
-        "modrinth",
-        &targets,
-    )
-    .await
+    if let Err(error) =
+        crate::providers::cross::remove_duplicates(&state, &instance_id, "modrinth", &targets).await
     {
         tracing::warn!("Déduplication inter-plateformes ignorée : {error}");
     }
@@ -575,16 +571,17 @@ fn push_search_facets(facets: &mut Vec<Value>, filters: Option<SearchFilters>) {
     {
         facets.push(json!([format!("categories:{category}")]));
     }
-    if let Some(environment) = filters
-        .environment
-        .as_deref()
-        .and_then(facet_token)
-        .filter(|value| {
-            matches!(
-                value.as_str(),
-                "client_and_server" | "client_only" | "server_only" | "singleplayer_only"
-            )
-        })
+    if let Some(environment) =
+        filters
+            .environment
+            .as_deref()
+            .and_then(facet_token)
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "client_and_server" | "client_only" | "server_only" | "singleplayer_only"
+                )
+            })
     {
         facets.push(json!([format!("environment:{environment}")]));
     }
@@ -633,8 +630,8 @@ fn read_mrpack_projects(archive: &Path) -> Result<Vec<String>> {
             }
         }
     }
-    let (_, name) = candidate
-        .ok_or_else(|| AppError::new("modrinth.index.json introuvable dans l’archive"))?;
+    let (_, name) =
+        candidate.ok_or_else(|| AppError::new("modrinth.index.json introuvable dans l’archive"))?;
     let entry = zip
         .by_name(&name)
         .map_err(|_| AppError::new("modrinth.index.json introuvable dans l’archive"))?;
@@ -664,7 +661,7 @@ pub async fn modpack_project_ids(
     client: &reqwest::Client,
     project_id: &str,
     work_dir: &Path,
-) -> Result<(String, Vec<String>, Vec<String>)> {
+) -> Result<crate::pack_index::PackScan> {
     let versions: Vec<Value> = get_json(
         client,
         &format!("https://api.modrinth.com/v2/project/{project_id}/version"),
@@ -721,7 +718,12 @@ pub async fn modpack_project_ids(
     }
     let ids = read_mrpack_projects(&archive);
     let _ = std::fs::remove_file(&archive);
-    ids.map(|ids| (version_id, ids, Vec::new()))
+    ids.map(|ids| crate::pack_index::PackScan {
+        version_id,
+        project_ids: ids,
+        file_names: Vec::new(),
+        blocked_mods: Vec::new(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -764,10 +766,7 @@ pub async fn list_categories(
     Ok(categories)
 }
 
-pub async fn projects_by_ids(
-    client: &reqwest::Client,
-    ids: &[String],
-) -> Result<Vec<ProjectHit>> {
+pub async fn projects_by_ids(client: &reqwest::Client, ids: &[String]) -> Result<Vec<ProjectHit>> {
     let ids: Vec<&str> = ids
         .iter()
         .map(String::as_str)
@@ -805,6 +804,7 @@ pub async fn projects_by_ids(
                 .filter_map(|value| value.as_str().map(str::to_string))
                 .collect(),
             provider: Some("modrinth".into()),
+            distribution_blocked: false,
         })
         .collect())
 }
@@ -812,11 +812,10 @@ pub async fn projects_by_ids(
 #[cfg(test)]
 mod tests {
     use super::{
-        facet_token, modrinth_project_from_url, push_search_facets, select_version,
-        version_summary,
+        facet_token, modrinth_project_from_url, push_search_facets, select_version, version_summary,
     };
-    use crate::models::SearchFilters;
     use crate::content_meta::ContentMetadata;
+    use crate::models::SearchFilters;
     use crate::providers::common::installed_content;
     use crate::store::Store;
     use serde_json::json;
@@ -830,8 +829,10 @@ mod tests {
             .as_deref(),
             Some("AABBCCDD")
         );
-        assert!(modrinth_project_from_url("https://github.com/a/b/releases/download/pack.jar")
-            .is_none());
+        assert!(
+            modrinth_project_from_url("https://github.com/a/b/releases/download/pack.jar")
+                .is_none()
+        );
         assert!(modrinth_project_from_url("https://cdn.modrinth.com/other/x").is_none());
     }
 

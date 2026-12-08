@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, ExportOptions, ExportReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -50,7 +50,8 @@ export const api = {
   installHorizonProject: (projectId: string, instanceId: string, versionId: string) => invoke<ContentEntry>("install_horizon_project", { projectId, instanceId, versionId }),
   installHorizonModpack: (projectId: string) => invoke<Instance>("install_horizon_modpack", { projectId }),
   installModpack: (projectId: string) => invoke<Instance>("install_modrinth_modpack", { projectId }),
-  installCurseforgeModpack: (projectId: string) => invoke<Instance>("install_curseforge_modpack", { projectId }),
+  installCurseforgeModpack: (projectId: string, skipBlocked = false) => invoke<ModpackInstallReport>("install_curseforge_modpack", { projectId, skipBlocked }),
+  inspectCurseforgeModpack: (projectId: string) => invoke<CurseforgePackPreflight>("inspect_curseforge_modpack", { projectId }),
   importModpack: (path: string, name?: string) => invoke<Instance>("import_modrinth_pack", { path, name }),
   importInstance: (path: string, name?: string) => invoke<ImportReport>("import_instance", { path, name }),
   importInstanceFolder: (path: string, name?: string) => invoke<ImportReport>("import_instance_folder", { path, name }),

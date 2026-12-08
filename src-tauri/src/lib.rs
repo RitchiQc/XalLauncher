@@ -110,6 +110,7 @@ pub fn run() {
             providers::curseforge::clear_curseforge_api_key,
             providers::curseforge::test_curseforge_api_key,
             providers::curseforge::pack::install_curseforge_modpack,
+            providers::curseforge::pack::inspect_curseforge_modpack,
             providers::horizon::search_horizon,
             providers::horizon::list_horizon_versions,
             providers::horizon::install_horizon_project,

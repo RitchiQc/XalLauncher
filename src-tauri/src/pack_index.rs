@@ -17,6 +17,30 @@ const MAX_PACKS_PER_CALL: usize = 48;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BlockedMod {
+    pub project_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Manifeste d'un modpack analysé par un fournisseur.
+pub struct PackScan {
+    pub version_id: String,
+    pub project_ids: Vec<String>,
+    pub file_names: Vec<String>,
+    pub blocked_mods: Vec<BlockedMod>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackInstallReport {
+    pub instance: crate::models::Instance,
+    pub skipped: Vec<BlockedMod>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PackContents {
     pub provider: String,
     pub project_id: String,
@@ -28,14 +52,33 @@ pub struct PackContents {
     pub file_names: Vec<String>,
     #[serde(default)]
     pub unavailable: Option<String>,
+    /// `restricted`, `quota`, `too_large` ou `error`.
+    #[serde(default)]
+    pub unavailable_kind: Option<String>,
+    #[serde(default)]
+    pub blocked_mods: Vec<BlockedMod>,
     pub resolved_at: String,
+}
+
+fn classify_unavailable(message: &str) -> &'static str {
+    let lower = message.to_lowercase();
+    if lower.contains("interdit") || lower.contains("restreinte") || lower.contains("distribution")
+    {
+        "restricted"
+    } else if lower.contains("limite de requêtes") || lower.contains("429") {
+        "quota"
+    } else if lower.contains("trop volumineuse") {
+        "too_large"
+    } else {
+        "error"
+    }
 }
 
 fn cache_dir(store: &Store) -> PathBuf {
     store.root().join("cache").join("pack-contents")
 }
 
-fn work_dir(store: &Store) -> PathBuf {
+pub(crate) fn work_dir(store: &Store) -> PathBuf {
     cache_dir(store).join("work")
 }
 
@@ -57,7 +100,7 @@ fn cache_file(store: &Store, provider: &str, project_id: &str) -> PathBuf {
     ))
 }
 
-fn read_cached(store: &Store, provider: &str, project_id: &str) -> Option<PackContents> {
+pub(crate) fn read_cached(store: &Store, provider: &str, project_id: &str) -> Option<PackContents> {
     let path = cache_file(store, provider, project_id);
     let fresh = std::fs::metadata(&path)
         .and_then(|metadata| metadata.modified())
@@ -71,7 +114,7 @@ fn read_cached(store: &Store, provider: &str, project_id: &str) -> Option<PackCo
     (contents.project_id == project_id && !contents.version_id.is_empty()).then_some(contents)
 }
 
-fn write_cached(store: &Store, contents: &PackContents) -> Result<()> {
+pub(crate) fn write_cached(store: &Store, contents: &PackContents) -> Result<()> {
     let path = cache_file(store, &contents.provider, &contents.project_id);
     let parent = path
         .parent()
@@ -89,20 +132,24 @@ async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> Pack
     let work = work_dir(&state.store);
     let _ = std::fs::create_dir_all(&work);
     let outcome = match provider {
-        "curseforge" => curseforge::pack::modpack_project_ids(&state.client, project_id, &work).await,
+        "curseforge" => {
+            curseforge::pack::modpack_project_ids(&state.client, project_id, &work).await
+        }
         "horizon" => horizon::modpack_project_ids(state, project_id, &work).await,
         _ => modrinth::modpack_project_ids(&state.client, project_id, &work).await,
     };
     let resolved_at = chrono::Utc::now().to_rfc3339();
     match outcome {
-        Ok((version_id, project_ids, file_names)) => {
+        Ok(manifest) => {
             let contents = PackContents {
                 provider: provider.to_string(),
                 project_id: project_id.to_string(),
-                version_id,
-                project_ids,
-                file_names,
+                version_id: manifest.version_id,
+                project_ids: manifest.project_ids,
+                file_names: manifest.file_names,
                 unavailable: None,
+                unavailable_kind: None,
+                blocked_mods: manifest.blocked_mods,
                 resolved_at,
             };
             if let Err(error) = write_cached(&state.store, &contents) {
@@ -110,15 +157,20 @@ async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> Pack
             }
             contents
         }
-        Err(error) => PackContents {
-            provider: provider.to_string(),
-            project_id: project_id.to_string(),
-            version_id: String::new(),
-            project_ids: Vec::new(),
-            file_names: Vec::new(),
-            unavailable: Some(error.to_string()),
-            resolved_at,
-        },
+        Err(error) => {
+            let message = error.to_string();
+            PackContents {
+                provider: provider.to_string(),
+                project_id: project_id.to_string(),
+                version_id: String::new(),
+                project_ids: Vec::new(),
+                file_names: Vec::new(),
+                unavailable_kind: Some(classify_unavailable(&message).to_string()),
+                unavailable: Some(message),
+                blocked_mods: Vec::new(),
+                resolved_at,
+            }
+        }
     }
 }
 
@@ -267,6 +319,8 @@ mod tests {
             project_ids: vec!["aaaa".into(), "bbbb".into()],
             file_names: Vec::new(),
             unavailable: None,
+            unavailable_kind: None,
+            blocked_mods: Vec::new(),
             resolved_at: "2026-01-01T00:00:00Z".into(),
         }
     }
@@ -302,5 +356,3 @@ mod tests {
         assert_eq!(path.file_name().unwrap().to_string_lossy(), "evil-abc.json");
     }
 }
-
-

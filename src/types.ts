@@ -199,6 +199,27 @@ export interface ProjectHit {
   projectType: string;
   versions: string[];
   provider?: ContentProvider;
+  /** L’auteur interdit le téléchargement via l’API CurseForge. */
+  distributionBlocked?: boolean;
+}
+
+export interface BlockedMod {
+  projectId: string;
+  name: string;
+  url?: string;
+}
+
+export interface CurseforgePackPreflight {
+  installable: boolean;
+  packBlocked: boolean;
+  fileCount: number;
+  blocked: BlockedMod[];
+  reason?: string;
+}
+
+export interface ModpackInstallReport {
+  instance: Instance;
+  skipped: BlockedMod[];
 }
 
 export interface SearchFilters {
@@ -222,6 +243,9 @@ export interface PackContents {
   projectIds: string[];
   fileNames: string[];
   unavailable?: string;
+  /** `restricted`, `quota`, `too_large` ou `error`. */
+  unavailableKind?: string;
+  blockedMods?: BlockedMod[];
   resolvedAt: string;
 }
 

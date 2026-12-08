@@ -1,10 +1,10 @@
+use crate::content_meta::ContentMetadata;
 use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::http::ensure_success;
 use crate::models::{
     ContentEntry, Instance, Loader, ProgressEvent, ProjectCategory, ProjectHit, SearchFilters,
 };
-use crate::content_meta::ContentMetadata;
 use crate::providers::common;
 use crate::providers::modrinth::ModrinthVersion;
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -344,6 +344,7 @@ fn project_hit(project: CfMod, fallback_type: &str) -> ProjectHit {
         project_type,
         versions,
         provider: Some("curseforge".into()),
+        distribution_blocked: project.allow_mod_distribution == Some(false),
     }
 }
 
@@ -545,6 +546,12 @@ pub async fn list_curseforge_versions(
             "Un modloader est requis pour installer ce mod",
         ));
     }
+    if project.data.allow_mod_distribution == Some(false) {
+        return Err(AppError::new(format!(
+            "L’auteur de {} interdit le téléchargement via l’API CurseForge : téléchargez-le depuis curseforge.com puis importez-le.",
+            project.data.name
+        )));
+    }
     let mut params = vec![
         ("gameVersion", instance.version_id.clone()),
         ("index", "0".to_string()),
@@ -705,7 +712,15 @@ async fn install_version(
     project_type: &str,
 ) -> Result<ContentEntry> {
     let instance_dir = state.store.instance_dir(instance_id);
-    install_file(&state.client, key, &instance_dir, project, file, project_type).await
+    install_file(
+        &state.client,
+        key,
+        &instance_dir,
+        project,
+        file,
+        project_type,
+    )
+    .await
 }
 
 async fn install_file(
@@ -869,13 +884,9 @@ pub async fn install_curseforge_project(
     .buffer_unordered(concurrency)
     .try_collect::<Vec<_>>()
     .await?;
-    if let Err(error) = crate::providers::cross::remove_duplicates(
-        &state,
-        &instance_id,
-        "curseforge",
-        &targets,
-    )
-    .await
+    if let Err(error) =
+        crate::providers::cross::remove_duplicates(&state, &instance_id, "curseforge", &targets)
+            .await
     {
         tracing::warn!("Déduplication inter-plateformes ignorée : {error}");
     }
@@ -901,10 +912,7 @@ struct CategoriesResponse {
     data: Vec<CfCategory>,
 }
 
-pub async fn projects_by_ids(
-    client: &reqwest::Client,
-    ids: &[String],
-) -> Result<Vec<ProjectHit>> {
+pub async fn projects_by_ids(client: &reqwest::Client, ids: &[String]) -> Result<Vec<ProjectHit>> {
     let key = api_key()?;
     let mod_ids: Vec<u64> = ids
         .iter()
@@ -957,15 +965,18 @@ pub async fn list_categories(
 #[cfg(test)]
 mod tests {
     use super::{
-        class_id, is_game_version, loader_token, project_type_from_class, slug_token, sort_field,
-        version_summary, CfFile,
+        class_id, is_game_version, loader_token, project_hit, project_type_from_class, slug_token,
+        sort_field, version_summary, CfFile, CfMod, MODPACK_CLASS,
     };
     use crate::models::Loader;
 
     #[test]
     fn normalizes_slug_tokens() {
         assert_eq!(slug_token("Create"), "create");
-        assert_eq!(slug_token("  Create Crafts & Additions "), "create-crafts-additions");
+        assert_eq!(
+            slug_token("  Create Crafts & Additions "),
+            "create-crafts-additions"
+        );
         assert_eq!(slug_token("create_deco"), "create-deco");
         assert_eq!(slug_token("!!!"), "");
     }
@@ -992,6 +1003,50 @@ mod tests {
         // La pertinence doit toujours fournir un sortField, sinon l'API ignore searchFilter.
         assert_eq!(sort_field(Some("relevance")), Some(2));
         assert_eq!(sort_field(None), Some(2));
+    }
+
+    #[test]
+    fn marks_projects_without_api_distribution() {
+        let project = CfMod {
+            id: 424242,
+            name: "Create Train Parts".into(),
+            slug: "create-train-parts".into(),
+            summary: "Parts".into(),
+            authors: Vec::new(),
+            logo: None,
+            download_count: 10,
+            thumbs_up_count: 2,
+            class_id: Some(MODPACK_CLASS),
+            latest_files_indexes: Vec::new(),
+            main_file_id: Some(7),
+            allow_mod_distribution: Some(false),
+        };
+        let hit = project_hit(project, "modpack");
+        assert!(hit.distribution_blocked);
+        assert_eq!(hit.project_type, "modpack");
+
+        let allowed = CfMod {
+            allow_mod_distribution: Some(true),
+            ..project_hit_fixture()
+        };
+        assert!(!project_hit(allowed, "modpack").distribution_blocked);
+    }
+
+    fn project_hit_fixture() -> CfMod {
+        CfMod {
+            id: 238222,
+            name: "JEI".into(),
+            slug: "jei".into(),
+            summary: "Recettes".into(),
+            authors: Vec::new(),
+            logo: None,
+            download_count: 100,
+            thumbs_up_count: 5,
+            class_id: Some(6),
+            latest_files_indexes: Vec::new(),
+            main_file_id: Some(1),
+            allow_mod_distribution: Some(true),
+        }
     }
 
     #[test]

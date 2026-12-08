@@ -234,21 +234,35 @@ pub async fn import_instance(
                 .map_err(|error| AppError::new(error.to_string()))?
         }
         Format::CurseForge => {
-            let imported = crate::providers::curseforge::pack::import_archive(
+            let (imported, skipped) = crate::providers::curseforge::pack::import_archive(
                 &state.client,
                 &state.store,
                 Some(&app),
                 path,
                 name,
                 &prefix,
+                true,
             )
             .await?;
             let imported_files = count_files(&state.store.game_dir(&imported.id));
+            let mut warnings = Vec::new();
+            if !skipped.is_empty() {
+                warnings.push(format!(
+                    "{} mod(s) ignoré(s) : l’auteur interdit le téléchargement via l’API CurseForge ({}). Ajoutez-les manuellement depuis curseforge.com.",
+                    skipped.len(),
+                    skipped
+                        .iter()
+                        .take(5)
+                        .map(|item| item.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
             Ok(ImportReport {
                 instance: imported,
                 format: "CurseForge".into(),
                 imported_files,
-                warnings: Vec::new(),
+                warnings,
             })
         }
         Format::Unknown => Err(unknown_error()),

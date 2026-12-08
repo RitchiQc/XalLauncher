@@ -462,6 +462,7 @@ pub async fn search_horizon(
                 project_type: project_type.clone(),
                 versions: vec![crate::horizon::HORIZON_MINECRAFT.to_string()],
                 provider: Some("horizon".into()),
+                distribution_blocked: false,
             },
         ));
     }
@@ -1378,7 +1379,7 @@ pub async fn modpack_project_ids(
     state: &crate::AppState,
     project_id: &str,
     work_dir: &Path,
-) -> Result<(String, Vec<String>, Vec<String>)> {
+) -> Result<crate::pack_index::PackScan> {
     let index = load_index(state).await?;
     let project = find_project(&index, project_id)?;
     if browser_kind(&project.kind) != Some("modpack") {
@@ -1437,13 +1438,15 @@ pub async fn modpack_project_ids(
         .collect();
     ids.sort();
     ids.dedup();
-    Ok((version.version.clone(), ids, Vec::new()))
+    Ok(crate::pack_index::PackScan {
+        version_id: version.version.clone(),
+        project_ids: ids,
+        file_names: Vec::new(),
+        blocked_mods: Vec::new(),
+    })
 }
 
-pub async fn projects_by_ids(
-    state: &crate::AppState,
-    ids: &[String],
-) -> Result<Vec<ProjectHit>> {
+pub async fn projects_by_ids(state: &crate::AppState, ids: &[String]) -> Result<Vec<ProjectHit>> {
     let index = load_index(state).await?;
     let wanted: HashSet<&str> = ids
         .iter()
@@ -1474,6 +1477,7 @@ pub async fn projects_by_ids(
             project_type: browser_kind(&project.kind).unwrap_or("mod").to_string(),
             versions: vec![crate::horizon::HORIZON_MINECRAFT.to_string()],
             provider: Some("horizon".into()),
+            distribution_blocked: false,
         })
         .collect())
 }
@@ -1515,8 +1519,8 @@ mod tests {
     use super::{
         browser_kind, horizon_download_authorized, legacy_native_name, matches_categories,
         mod_enabled, native_package_name, override_allowed, pack_requirement, parse_registry,
-        set_mod_enabled, validate_native_manifest, version_compatible, version_revoked, File, Index,
-        PackManifest, PackMod, Project, Revoked, Version,
+        set_mod_enabled, validate_native_manifest, version_compatible, version_revoked, File,
+        Index, PackManifest, PackMod, Project, Revoked, Version,
     };
     use crate::models::SearchFilters;
     use std::collections::HashSet;

@@ -87,7 +87,8 @@ fn candidates(
         if name.starts_with('.') || item.file_type().map(|kind| kind.is_dir()).unwrap_or(true) {
             continue;
         }
-        let provider = content_meta::read(&instance_dir, folder, &name).and_then(|meta| meta.provider);
+        let provider =
+            content_meta::read(&instance_dir, folder, &name).and_then(|meta| meta.provider);
         if provider.as_deref() == Some(target) {
             continue;
         }
@@ -238,7 +239,6 @@ async fn modrinth_matches(
     Ok(resolved)
 }
 
-
 fn dedup(matches: Vec<ResolvedMatch>) -> Vec<CrossProviderMatch> {
     let mut seen = HashSet::new();
     matches
@@ -360,4 +360,3 @@ mod tests {
         );
     }
 }
-

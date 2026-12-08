@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, PackageSearch, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, ArrowUp, ArrowUpDown, Check, Download, ExternalLink, Heart, KeyRound, Lock, PackageSearch, RefreshCw, Search, SlidersHorizontal } from "lucide-react";
 import { ModPicker, MAX_REQUIRED_MODS } from "@/components/ModPicker";
 import { ModpackFilters, activeFilterCount } from "@/components/ModpackFilters";
 import { Button, EmptyState, Modal } from "@/components/UI";
@@ -9,13 +9,15 @@ import { api, errorMessage } from "@/lib/api";
 import { formatDate, formatNumber } from "@/lib/format";
 import { confirmCodeExecution, confirmHorizonModpack, confirmHorizonNative } from "@/lib/security";
 import { useLauncher } from "@/state/LauncherContext";
-import type { ContentEntry, ContentProvider, CrossProviderMatch, Instance, ModrinthVersion, PackContents, ProjectHit, SearchFilters, SearchIndex } from "@/types";
+import type { BlockedMod, ContentEntry, ContentProvider, CrossProviderMatch, CurseforgePackPreflight, Instance, ModrinthVersion, PackContents, ProjectHit, SearchFilters, SearchIndex } from "@/types";
 
 export type BrowserKind = "mod" | "native-mod" | "modpack" | "resourcepack" | "shader";
 
 const PAGE_SIZE = 24;
+const SCAN_CHUNK = 24;
 const FILTERS_KEY = "xal-pack-filters";
 const MODS_KEY = "xal-required-mods";
+const SEARCH_CACHE_MAX = 8;
 
 // Cache mémoire au niveau module : survit au démontage/remontage du composant.
 // Évite de relancer l'analyse quand on ferme/rouvre le dialogue ou change d'onglet.
@@ -23,9 +25,24 @@ const PACK_CONTENTS_CACHE = new Map<string, PackContents>();
 const PACK_INFLIGHT_PACKS = new Set<string>();
 const PACK_CACHE_MAX = 4000;
 
+// Liste de résultats mémorisée par signature de recherche : revenir sur un tri,
+// une catégorie ou un fournisseur déjà consulté restaure toutes les pages déjà
+// chargées au lieu de retomber sur les 24 premiers packs.
+type SearchSnapshot = { results: ProjectHit[]; pages: number; hasMore: boolean };
+const SEARCH_CACHE = new Map<string, SearchSnapshot>();
+
 export function resetPackContentsCache() {
   PACK_CONTENTS_CACHE.clear();
   PACK_INFLIGHT_PACKS.clear();
+  SEARCH_CACHE.clear();
+}
+
+function pruneSearchCache() {
+  while (SEARCH_CACHE.size > SEARCH_CACHE_MAX) {
+    const oldest = SEARCH_CACHE.keys().next();
+    if (oldest.done) return;
+    SEARCH_CACHE.delete(oldest.value);
+  }
 }
 
 function prunePackCache() {
@@ -117,6 +134,21 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+type PackState = "pending" | "matched" | "unmatched" | "blocked" | "unavailable";
+type PackRow = { project: ProjectHit; state: PackState; hits: number; reason?: string; blockedMods: BlockedMod[] };
+
+function packRank(state: PackState): number {
+  return state === "matched" ? 0 : state === "pending" ? 1 : state === "unmatched" ? 2 : 3;
+}
+
+function packStatusLabel(row: PackRow, required: number, requireAll: boolean): string {
+  if (row.state === "pending") return "Analyse du manifeste…";
+  if (row.state === "blocked") return "Téléchargement bloqué par l’auteur";
+  if (row.state === "unavailable") return "Analyse impossible";
+  if (row.state === "unmatched") return requireAll ? "Ne contient pas tous les mods requis" : "Ne contient aucun mod requis";
+  return `${row.hits}/${required} mods requis`;
+}
+
 type Props = {
   kind: BrowserKind;
   instance?: Instance;
@@ -145,9 +177,11 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const [curseforgeReady, setCurseforgeReady] = useState<boolean>();
   const [curseforgeChecking, setCurseforgeChecking] = useState(false);
   const [results, setResults] = useState<ProjectHit[]>([]);
+  const [, setPages] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   const [installing, setInstalling] = useState<string>();
   const [selectedProject, setSelectedProject] = useState<ProjectHit>();
   const [versions, setVersions] = useState<ModrinthVersion[]>([]);
@@ -159,6 +193,12 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   const scrollTopRef = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
   const request = useRef(0);
+  const resultsRef = useRef<ProjectHit[]>([]);
+  const pagesRef = useRef(0);
+  const loadPageRef = useRef<(offset: number, replace: boolean) => Promise<void>>(async () => undefined);
+  const curseforgeReadyRef = useRef<boolean | undefined>(undefined);
+  const signatureRef = useRef("");
+  const scanId = useRef(0);
   const provider: ContentProvider = instance?.loader === "horizon" ? "horizon" : selectedProvider;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [filters, setFilters] = useState<SearchFilters>(() => readFilters(provider));
@@ -171,10 +211,19 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     return initial;
   });
   const [scanning, setScanning] = useState<{ done: number; total: number }>();
+  const [preflight, setPreflight] = useState<{ project: ProjectHit; data: CurseforgePackPreflight }>();
+  const [skipped, setSkipped] = useState<{ project: ProjectHit; instance: Instance; mods: BlockedMod[] }>();
   const [hydrated, setHydrated] = useState(false);
   const previousProvider = useRef(provider);
   const effectiveVersion = filterVersion || instance?.versionId;
-  const activeFilters = activeFilterCount(filters) ? filters : undefined;
+  const filtersKey = JSON.stringify(filters);
+  // Identité stable tant que le contenu des filtres est identique : évite de
+  // relancer la première page à chaque rendu du composant.
+  const activeFilters = useMemo(() => (activeFilterCount(filters) ? { ...filters } : undefined), [filtersKey]);
+  const signature = useMemo(
+    () => [provider, kind, effectiveVersion ?? "", sort, query.trim(), JSON.stringify(activeFilters ?? null)].join("|"),
+    [provider, kind, effectiveVersion, sort, query, activeFilters],
+  );
   const required = requiredMods[provider] ?? EMPTY_MODS;
   const packFilterActive = kind === "modpack" && required.length > 0;
   const providerLabel = provider === "horizon" ? "Horizon" : provider === "curseforge" ? "CurseForge" : "Modrinth";
@@ -195,18 +244,34 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     const included = new Set(entry.projectIds.map((id) => id.toLowerCase()));
     return requiredIds.filter((id) => included.has(id)).length;
   };
+  // Toutes les cartes restent affichées : un pack non encore analysé ou non
+  // analysable n'est plus confondu avec un pack qui ne correspond pas.
+  const rows: PackRow[] = results.map((project) => {
+    const entry = contents[`${provider}:${project.projectId}`];
+    const hits = matchCount(project.projectId);
+    const state: PackState = !packFilterActive
+      ? "matched"
+      : !entry
+        ? "pending"
+        : entry.unavailable
+          ? (entry.unavailableKind === "restricted" ? "blocked" : "unavailable")
+          : (requireAll ? hits === required.length : hits > 0) ? "matched" : "unmatched";
+    return { project, state, hits, reason: entry?.unavailable, blockedMods: entry?.blockedMods ?? [] };
+  });
   const visible = packFilterActive
-    ? results.filter((project) => {
-      const hits = matchCount(project.projectId);
-      return requireAll ? hits === required.length : hits > 0;
-    })
-    : results;
-  const analysedCount = results.filter((project) => contents[`${provider}:${project.projectId}`]).length;
-  const unavailableCount = results.filter((project) => contents[`${provider}:${project.projectId}`]?.unavailable).length;
+    ? [...rows].sort((left, right) => packRank(left.state) - packRank(right.state))
+    : rows;
+  const matchedCount = rows.filter((row) => row.state === "matched").length;
+  const pendingCount = rows.filter((row) => row.state === "pending").length;
+  const unavailableCount = rows.filter((row) => row.state === "unavailable" || row.state === "blocked").length;
+  const analysedCount = rows.length - pendingCount - unavailableCount;
   const filtersActive = activeFilterCount(filters);
+
+  useEffect(() => { signatureRef.current = signature; }, [signature]);
 
   useEffect(() => {
     if (provider !== "curseforge") {
+      curseforgeReadyRef.current = undefined;
       setCurseforgeReady(undefined);
       setCurseforgeChecking(false);
       return;
@@ -215,16 +280,19 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     setCurseforgeChecking(true);
     api.curseforgeKeyStatus()
       .then((status) => {
-        if (!cancelled) {
-          setCurseforgeReady(status.configured);
-          setCurseforgeChecking(false);
-        }
+        if (cancelled) return;
+        curseforgeReadyRef.current = status.configured;
+        setCurseforgeReady(status.configured);
+        setCurseforgeChecking(false);
+        // La première page a été court-circuitée tant que la clé était inconnue :
+        // on la charge dès que la clé est confirmée.
+        if (status.configured && !SEARCH_CACHE.has(signatureRef.current)) void loadPageRef.current(0, true);
       })
       .catch(() => {
-        if (!cancelled) {
-          setCurseforgeReady(false);
-          setCurseforgeChecking(false);
-        }
+        if (cancelled) return;
+        curseforgeReadyRef.current = false;
+        setCurseforgeReady(false);
+        setCurseforgeChecking(false);
       });
     return () => { cancelled = true; };
   }, [provider]);
@@ -246,6 +314,8 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     localStorage.setItem("xal-provider", next);
     setSelectedProvider(next);
     setResults([]);
+    resultsRef.current = [];
+    pagesRef.current = 0;
     setHasMore(false);
     setSelectedProject(undefined);
     setLoading(true);
@@ -278,37 +348,71 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     return () => { node.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); };
   }, [scroller]);
 
+  const fetchPage = useCallback((offset: number) => (provider === "horizon"
+    ? api.searchHorizon(query, kind, effectiveVersion ?? "26.3", instance?.loader ?? "horizon", offset, sort, activeFilters)
+    : provider === "curseforge"
+      ? api.searchCurseforge(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters)
+      : api.search(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters)),
+  [provider, query, kind, effectiveVersion, instance?.loader, sort, activeFilters]);
+
+  const commitResults = useCallback((next: ProjectHit[], nextPages: number, nextHasMore: boolean, sig: string) => {
+    resultsRef.current = next;
+    pagesRef.current = nextPages;
+    setResults(next);
+    setPages(nextPages);
+    setHasMore(nextHasMore);
+    SEARCH_CACHE.set(sig, { results: next, pages: nextPages, hasMore: nextHasMore });
+    pruneSearchCache();
+  }, []);
+
   const loadPage = useCallback(async (offset: number, replace: boolean) => {
     const ticket = ++request.current;
-    if (provider === "curseforge" && curseforgeReady !== true) {
+    if (provider === "curseforge" && curseforgeReadyRef.current !== true) {
       if (replace) setLoading(false);
       return;
     }
     if (replace) setLoading(true); else setLoadingMore(true);
     try {
-      const page = provider === "horizon"
-        ? await api.searchHorizon(query, kind, effectiveVersion ?? "26.3", instance?.loader ?? "horizon", offset, sort, activeFilters)
-        : provider === "curseforge"
-          ? await api.searchCurseforge(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters)
-          : await api.search(query, kind, effectiveVersion, instance?.loader, offset, sort, activeFilters);
+      const page = await fetchPage(offset);
       if (ticket !== request.current) return;
-      setResults((items) => {
-        if (replace) return page;
-        const seen = new Set(items.map((item) => `${item.provider ?? provider}:${item.projectId}`));
-        return [...items, ...page.filter((item) => !seen.has(`${item.provider ?? provider}:${item.projectId}`))];
-      });
-      setHasMore(page.length >= PAGE_SIZE);
+      const base = replace ? [] : resultsRef.current;
+      const seen = new Set(base.map((item) => `${item.provider ?? provider}:${item.projectId}`));
+      const merged = [...base, ...page.filter((item) => !seen.has(`${item.provider ?? provider}:${item.projectId}`))];
+      commitResults(merged, replace ? 1 : pagesRef.current + 1, page.length >= PAGE_SIZE, signature);
     } catch (error) {
       if (ticket === request.current) notify(errorMessage(error), "error");
     } finally {
       if (ticket === request.current) { setLoading(false); setLoadingMore(false); }
     }
-  }, [query, kind, effectiveVersion, instance?.loader, provider, sort, notify, curseforgeReady, activeFilters]);
+  }, [fetchPage, provider, notify, signature, commitResults]);
 
+  useEffect(() => { loadPageRef.current = loadPage; }, [loadPage]);
+
+  // Une nouvelle signature (recherche, tri, version, catégories, fournisseur) ne
+  // détruit plus la pagination : si la liste a déjà été chargée, on la restaure
+  // telle quelle au lieu de retomber sur les 24 premiers packs.
   useEffect(() => {
-    const timer = window.setTimeout(() => { void loadPage(0, true); }, query ? 350 : 0);
+    const snapshot = SEARCH_CACHE.get(signature);
+    request.current += 1;
+    if (snapshot) {
+      resultsRef.current = snapshot.results;
+      pagesRef.current = snapshot.pages;
+      setResults(snapshot.results);
+      setPages(snapshot.pages);
+      setHasMore(snapshot.hasMore);
+      setLoading(false);
+      setLoadingMore(false);
+      return;
+    }
+    resultsRef.current = [];
+    pagesRef.current = 0;
+    setResults([]);
+    setPages(0);
+    setHasMore(false);
+    setLoading(true);
+    const timer = window.setTimeout(() => { void loadPageRef.current(0, true); }, query ? 350 : 0);
     return () => window.clearTimeout(timer);
-  }, [loadPage, query]);
+  }, [signature, query]);
 
   useEffect(() => { localStorage.setItem("xal-sort", sort); }, [sort]);
   useEffect(() => { localStorage.setItem(`${FILTERS_KEY}-${provider}`, JSON.stringify(filters)); }, [filters, provider]);
@@ -362,40 +466,87 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
       return;
     }
     let cancelled = false;
-    setScanning({ done: 0, total: targets.length });
-    api.modpackContents(provider, targets)
-      .then((list) => {
-        for (const key of pendingKeys) PACK_INFLIGHT_PACKS.delete(key);
-        for (const item of list) {
+    const total = targets.length;
+    const myScan = ++scanId.current;
+    setScanning({ done: 0, total });
+    void (async () => {
+      const collected: PackContents[] = [];
+      let done = 0;
+      // Analyse par paquets : la commande backend plafonne à 48 packs par appel
+      // et ignorait silencieusement le surplus auparavant.
+      for (let index = 0; index < targets.length; index += SCAN_CHUNK) {
+        const chunk = targets.slice(index, index + SCAN_CHUNK);
+        let scanned: PackContents[] | undefined;
+        try {
+          scanned = await api.modpackContents(provider, chunk);
+        } catch (cause) {
+          try {
+            await new Promise((resolve) => window.setTimeout(resolve, 900));
+            scanned = await api.modpackContents(provider, chunk);
+          } catch (retryCause) {
+            if (!cancelled) notify(errorMessage(retryCause ?? cause), "error");
+          }
+        }
+        for (const item of scanned ?? []) {
           const key = `${item.provider}:${item.projectId}`;
           PACK_CONTENTS_CACHE.set(key, item);
+          collected.push(item);
         }
-        prunePackCache();
-        setContents((current) => {
-          const next = { ...current };
-          for (const item of list) next[`${item.provider}:${item.projectId}`] = item;
-          return next;
-        });
-      })
-      .catch((cause) => {
-        for (const key of pendingKeys) PACK_INFLIGHT_PACKS.delete(key);
-        if (!cancelled) notify(errorMessage(cause), "error");
-      })
-      .finally(() => {
-        if (PACK_INFLIGHT_PACKS.size === 0) setScanning(undefined);
-      });
+        done += chunk.length;
+        if (scanId.current === myScan) setScanning({ done, total });
+        if (collected.length) {
+          const batch = collected.splice(0);
+          prunePackCache();
+          setContents((current) => {
+            const next = { ...current };
+            for (const item of batch) next[`${item.provider}:${item.projectId}`] = item;
+            return next;
+          });
+        }
+      }
+      for (const key of pendingKeys) PACK_INFLIGHT_PACKS.delete(key);
+      prunePackCache();
+      if (scanId.current === myScan) setScanning(undefined);
+    })();
     return () => { cancelled = true; };
-  }, [packFilterActive, results, provider, notify, hydrated]);
+  }, [packFilterActive, results, provider, notify, hydrated, retryToken]);
 
   useEffect(() => {
     const node = sentinel.current;
     if (!node || packFilterActive || loading || loadingMore || !hasMore) return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries[0]?.isIntersecting) void loadPage(results.length, false);
+      if (entries[0]?.isIntersecting) void loadPage(resultsRef.current.length, false);
     }, { rootMargin: "320px" });
     observer.observe(node);
     return () => observer.disconnect();
   }, [hasMore, loading, loadingMore, results.length, loadPage, packFilterActive]);
+
+  function retryPack(project: ProjectHit) {
+    const key = `${provider}:${project.projectId}`;
+    PACK_CONTENTS_CACHE.delete(key);
+    setContents((current) => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    setRetryToken((value) => value + 1);
+  }
+
+  function retryFailed() {
+    for (const row of rows) {
+      if (row.state !== "unavailable" && row.state !== "blocked") continue;
+      PACK_CONTENTS_CACHE.delete(`${provider}:${row.project.projectId}`);
+    }
+    setContents((current) => {
+      const next = { ...current };
+      for (const [key, entry] of Object.entries(current)) {
+        if (entry.unavailable) delete next[key];
+      }
+      return next;
+    });
+    setRetryToken((value) => value + 1);
+  }
 
   async function openVersions(project: ProjectHit) {
     if (kind === "modpack") {
@@ -408,10 +559,23 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
         return;
       }
       if (!(await confirmCodeExecution("Ce modpack"))) return;
+      if (provider !== "curseforge") {
+        setInstalling(project.projectId);
+        const created = await perform(() => api.installModpack(project.projectId), `« ${project.title} » installé`);
+        setInstalling(undefined);
+        if (created) onModpackInstalled?.(created);
+        return;
+      }
+      // CurseForge : vérification préalable des fichiers bloqués par les auteurs.
       setInstalling(project.projectId);
-      const created = await perform(() => provider === "curseforge" ? api.installCurseforgeModpack(project.projectId) : api.installModpack(project.projectId), `« ${project.title} » installé`);
+      const info = await perform(() => api.inspectCurseforgeModpack(project.projectId));
       setInstalling(undefined);
-      if (created) onModpackInstalled?.(created);
+      if (!info) return;
+      if (!info.installable || info.blocked.length) {
+        setPreflight({ project, data: info });
+        return;
+      }
+      await installCurseforgeModpack(project, false);
       return;
     }
     if (!instance) return;
@@ -433,6 +597,24 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     } finally {
       setVersionsLoading(false);
     }
+  }
+
+  async function installCurseforgeModpack(project: ProjectHit, skipBlocked: boolean) {
+    setInstalling(project.projectId);
+    const report = await perform(() => api.installCurseforgeModpack(project.projectId, skipBlocked), `« ${project.title} » installé`);
+    setInstalling(undefined);
+    if (!report) return;
+    if (report.skipped.length) {
+      setSkipped({ project, instance: report.instance, mods: report.skipped });
+      return;
+    }
+    onModpackInstalled?.(report.instance);
+  }
+
+  function finishPartialInstall() {
+    const report = skipped;
+    setSkipped(undefined);
+    if (report) onModpackInstalled?.(report.instance);
   }
 
   async function installSelected() {
@@ -463,7 +645,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
 
   function analyseMore() {
     if (loading || loadingMore || scanning || !hasMore) return;
-    void loadPage(results.length, false);
+    void loadPage(resultsRef.current.length, false);
   }
 
   const showSkeletons = loading && results.length === 0;
@@ -482,19 +664,38 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     {instance?.loader !== "horizon" ? <div className="browser-providers"><div className="segmented"><button className={provider === "modrinth" ? "active" : ""} onClick={() => chooseProvider("modrinth")}>Modrinth</button><button className={provider === "curseforge" ? "active" : ""} onClick={() => chooseProvider("curseforge")}>CurseForge</button>{kind === "modpack" ? <button className={provider === "horizon" ? "active" : ""} onClick={() => chooseProvider("horizon")}>Horizon</button> : null}</div>{provider === "curseforge" ? <span className="provider-note">Données et téléchargements fournis par l’API CurseForge</span> : provider === "horizon" ? <span className="provider-note">Registre Horizon · modpacks (.hpack)</span> : null}</div> : null}
     <div className="browser-compatibility">{kind === "modpack" ? "Chaque modpack créera une nouvelle instance isolée." : provider === "horizon" ? `Contenus Horizon compatibles avec Minecraft ${instance?.versionId ?? "26.3"}` : `Contenus compatibles avec Minecraft ${instance?.versionId} · ${instance?.loader}`}</div>
     {provider === "curseforge" && curseforgeChecking ? <div className="panel-loading"><RefreshCw className="spin" />Vérification de la clé CurseForge…</div> : provider === "curseforge" && curseforgeReady === false ? <EmptyState icon={<KeyRound size={32} />} title="Clé API CurseForge requise" description="Ajoutez votre clé personnelle dans les paramètres. Elle reste dans le Coffre d’identification Windows et n’est jamais partagée." action={<Button onClick={() => navigate("/settings")}>Configurer CurseForge</Button>} /> : showSkeletons ? <div className="project-grid">{Array.from({ length: 6 }, (_, index) => <div className="project-card skeleton" key={index} />)}</div> : results.length ? <>
-      <div className="project-grid">{visible.map((project) => {
+      <div className="project-grid">{visible.map((row) => {
+        const project = row.project;
         const installed = projectInstalled(project);
+        const blockedDownload = project.distributionBlocked === true;
         return <article className="project-card" key={`${project.provider ?? provider}-${project.projectId}`}>
           <button className="project-icon" onClick={() => void openUrl(projectUrl(project))} title={`Ouvrir sur ${providerLabelFor(project, provider)}`}>{project.iconUrl ? <img src={project.iconUrl} alt="" onError={(event) => { event.currentTarget.style.visibility = "hidden"; }} /> : <PackageSearch />}</button>
-          <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p>{packFilterActive ? <div className="pack-match"><PackageSearch size={12} />{matchCount(project.projectId)}/{required.length} mods requis</div> : null}<div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
-          <Button className="project-install" variant={installed ? "secondary" : "primary"} loading={installing === project.projectId && !selectedProject} disabled={kind !== "modpack" && !instance} onClick={() => void openVersions(project)}>{installed ? <Check size={16} /> : <Download size={16} />}{installed ? "Versions" : "Installer"}</Button>
+          <div className="project-info"><div className="project-title"><h3>{project.title}</h3>{installed ? <span className="provider-badge"><Check size={12} />Installé</span> : <span className="provider-badge">{providerLabelFor(project, provider)}</span>}<span>par {project.author}</span></div><p>{project.description}</p>
+            {packFilterActive ? <div className={`pack-match ${row.state}`} title={row.reason ?? undefined}>
+              {row.state === "pending" ? <RefreshCw size={12} className="spin" /> : row.state === "blocked" ? <Lock size={12} /> : row.state === "unavailable" ? <AlertTriangle size={12} /> : <PackageSearch size={12} />}
+              <span>{packStatusLabel(row, required.length, requireAll)}</span>
+              {row.state === "unavailable" || row.state === "blocked" ? <button type="button" className="pack-retry" onClick={() => retryPack(project)}>Réessayer</button> : null}
+            </div> : null}
+            {row.blockedMods.length ? <div className="pack-match blocked" title={row.blockedMods.map((mod) => mod.name).join(", ")}><Lock size={12} /><span>{row.blockedMods.length} mod{row.blockedMods.length > 1 ? "s" : ""} non téléchargeable{row.blockedMods.length > 1 ? "s" : ""}</span></div> : null}
+            {blockedDownload ? <div className="pack-match blocked" title="L’auteur interdit le téléchargement via l’API CurseForge"><Lock size={12} /><span>Téléchargement API indisponible</span></div> : null}
+            <div className="project-stats"><span><Download size={14} />{formatNumber(project.downloads)}</span><span><Heart size={14} />{formatNumber(project.follows)}</span><button onClick={() => void openUrl(projectUrl(project))}>Détails<ExternalLink size={13} /></button></div></div>
+          {blockedDownload
+            ? <Button className="project-install" variant="secondary" title="Ouvrir la page CurseForge pour télécharger manuellement" onClick={() => void openUrl(projectUrl(project))}><ExternalLink size={16} />Ouvrir sur CurseForge</Button>
+            : <Button className="project-install" variant={installed ? "secondary" : "primary"} loading={installing === project.projectId && !selectedProject} disabled={kind !== "modpack" && !instance} onClick={() => void openVersions(project)}>{installed ? <Check size={16} /> : <Download size={16} />}{installed ? "Versions" : "Installer"}</Button>}
         </article>;
       })}</div>
-      {packFilterActive && !visible.length ? <div className="empty-filtered"><PackageSearch size={22} /><strong>Aucun modpack analysé ne correspond</strong><span>Analysez davantage de packs ou retirez un mod obligatoire.</span></div> : null}
+      {packFilterActive && !matchedCount && !pendingCount && !scanning ? <div className="empty-filtered"><PackageSearch size={22} /><strong>Aucun modpack analysé ne correspond</strong><span>Analysez davantage de packs ou retirez un mod obligatoire.</span></div> : null}
       <div ref={sentinel} className="browser-sentinel" aria-hidden="true" />
       {loadingMore ? <div className="panel-loading"><RefreshCw className="spin" />Chargement de la suite…</div> : null}
-      {!loadingMore && hasMore && !packFilterActive ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(results.length, false)}>Charger plus</Button></div> : null}
-      {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""}…` : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${visible.length} correspondant${visible.length > 1 ? "s" : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span>{hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore}>Analyser {PAGE_SIZE} packs de plus</Button> : null}</div> : null}
+      {!loadingMore && hasMore && !packFilterActive ? <div className="browser-more"><Button variant="secondary" onClick={() => void loadPage(resultsRef.current.length, false)}>Charger plus</Button></div> : null}
+      {packFilterActive ? <div className="pack-scan"><span className="provider-note">{scanning
+        ? `Analyse de ${scanning.total} pack${scanning.total > 1 ? "s" : ""} · ${scanning.done}/${scanning.total}`
+        : `${analysedCount} pack${analysedCount > 1 ? "s" : ""} analysé${analysedCount > 1 ? "s" : ""} · ${matchedCount} correspondant${matchedCount > 1 ? "s" : ""}${pendingCount ? ` · ${pendingCount} en attente` : ""}${unavailableCount ? ` · ${unavailableCount} non analysable${unavailableCount > 1 ? "s" : ""}` : ""}`}</span>
+        <div className="pack-scan-actions">
+          {unavailableCount && !scanning ? <Button variant="ghost" onClick={retryFailed}><RefreshCw size={15} />Réessayer les échecs</Button> : null}
+          {hasMore ? <Button variant="secondary" onClick={analyseMore} disabled={Boolean(scanning) || loadingMore}>Analyser {PAGE_SIZE} packs de plus</Button> : null}
+        </div>
+      </div> : null}
       {showTop ? <div className="browser-top-slot"><button type="button" className="browser-top" title="Remonter en haut" aria-label="Remonter en haut" onClick={() => scroller()?.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" })}><ArrowUp size={17} />Remonter en haut</button></div> : null}
     </> : <EmptyState icon={<PackageSearch size={32} />} title="Aucun contenu compatible" description={provider === "horizon" ? (kind === "shader" ? "Aucun shader Horizon compatible avec les lignes d’API servies par ce build. Modifiez votre recherche." : kind === "native-mod" ? "Aucun mod natif Horizon compatible avec ce build. Les versions marquées cassées sont masquées." : "Aucun projet Horizon compatible avec Minecraft 26.3. Modifiez votre recherche.") : "Modifiez votre recherche ou utilisez une instance avec une autre version de Minecraft."} />}
     {selectedProject ? <Modal title={`Installer ${selectedProject.title}`} description="Choisissez la publication compatible avec cette instance." onClose={closeVersions}>
@@ -506,6 +707,24 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
         {provider === "horizon" && kind === "native-mod" ? <p className="provider-note">Ce paquet natif .hmod sera installé dans horizon-native-mods. Il devra être compilé par un build natif Horizon avant de se charger.</p> : null}
       </> : <EmptyState icon={<PackageSearch />} title="Aucune version compatible" description="Ce projet ne propose aucune publication pour cette instance." />}
       <footer className="modal-footer"><Button variant="secondary" disabled={Boolean(installing)} onClick={closeVersions}>Annuler</Button><Button loading={installing === selectedProject.projectId} disabled={!selectedVersionId || versionsLoading || selectedVersionInstalled} onClick={() => void installSelected()}>{selectedVersionInstalled ? <Check size={16} /> : <Download size={16} />}{selectedVersionInstalled ? "Version installée" : projectInstalled(selectedProject) ? "Remplacer par cette version" : "Installer cette version"}</Button></footer>
+    </Modal> : null}
+    {preflight ? <Modal title="Téléchargement partiel" description={`${preflight.project.title} ne peut pas être installé en entier via l’API CurseForge.`} onClose={() => setPreflight(undefined)}>
+      {preflight.data.reason ? <p className="provider-note">{preflight.data.reason}</p> : null}
+      {preflight.data.blocked.length ? <>
+        <p className="provider-note">{preflight.data.blocked.length} mod(s) sur {preflight.data.fileCount} ne peuvent pas être téléchargés : leurs auteurs interdisent la distribution via l’API CurseForge.</p>
+        <ul className="blocked-list">{preflight.data.blocked.map((mod) => <li key={mod.projectId}><span>{mod.name}</span>{mod.url ? <a href={mod.url} onClick={(event) => { event.preventDefault(); void openUrl(mod.url as string); }}>Voir sur CurseForge</a> : null}</li>)}</ul>
+        <p className="provider-note">Après l’installation, téléchargez ces mods sur curseforge.com puis ajoutez-les avec « Importer » dans l’onglet Mods de l’instance.</p>
+      </> : null}
+      <footer className="modal-footer">
+        <Button variant="secondary" disabled={Boolean(installing)} onClick={() => setPreflight(undefined)}>Annuler</Button>
+        <Button variant="secondary" onClick={() => void openUrl(projectUrl(preflight.project))}><ExternalLink size={16} />Page CurseForge</Button>
+        {preflight.data.installable ? <Button loading={installing === preflight.project.projectId} onClick={() => { const target = preflight.project; setPreflight(undefined); void installCurseforgeModpack(target, true); }}><Download size={16} />Installer sans ces mods</Button> : null}
+      </footer>
+    </Modal> : null}
+    {skipped ? <Modal title="Modpack installé partiellement" description={`« ${skipped.project.title} » a été installé sans ${skipped.mods.length} mod(s).`} onClose={finishPartialInstall}>
+      <ul className="blocked-list">{skipped.mods.map((mod) => <li key={mod.projectId}><span>{mod.name}</span>{mod.url ? <a href={mod.url} onClick={(event) => { event.preventDefault(); void openUrl(mod.url as string); }}>Télécharger</a> : null}</li>)}</ul>
+      <p className="provider-note">Ces mods sont introuvables via l’API : téléchargez-les sur curseforge.com, puis utilisez « Importer » dans l’onglet Mods de l’instance.</p>
+      <footer className="modal-footer"><Button onClick={finishPartialInstall}>Ouvrir l’instance</Button></footer>
     </Modal> : null}
   </div>;
 }

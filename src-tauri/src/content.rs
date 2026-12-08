@@ -337,8 +337,7 @@ fn copy_content(
     let modified = file_meta
         .modified()
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let metadata =
-        crate::content_meta::read(&store.instance_dir(instance_id), folder_name, name);
+    let metadata = crate::content_meta::read(&store.instance_dir(instance_id), folder_name, name);
     Ok(ContentEntry {
         enabled: true,
         file_name: name.to_string(),
@@ -425,8 +424,8 @@ pub async fn import_contents(
 #[cfg(test)]
 mod tests {
     use super::{folder_for_kind, import_many, list_entries};
-    use crate::models::{Instance, Loader, ModuleState};
     use crate::content_meta::ContentMetadata;
+    use crate::models::{Instance, Loader, ModuleState};
     use crate::store::Store;
 
     #[test]

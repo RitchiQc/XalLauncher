@@ -250,6 +250,9 @@ pub struct ProjectHit {
     pub versions: Vec<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// L’auteur interdit le téléchargement via l’API CurseForge.
+    #[serde(default)]
+    pub distribution_blocked: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

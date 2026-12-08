@@ -67,11 +67,7 @@ fn write_json(path: &Path, value: &ContentMetadata) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn read(
-    instance_dir: &Path,
-    folder: &str,
-    file_name: &str,
-) -> Option<ContentMetadata> {
+pub(crate) fn read(instance_dir: &Path, folder: &str, file_name: &str) -> Option<ContentMetadata> {
     let direct = folder_dir(instance_dir, folder).join(format!("{file_name}.xal.json"));
     let path = meta_path(instance_dir, folder, file_name);
     for candidate in [path, direct] {
@@ -95,9 +91,7 @@ pub(crate) fn write(
 
 pub(crate) fn remove(instance_dir: &Path, folder: &str, file_name: &str) {
     let _ = fs::remove_file(meta_path(instance_dir, folder, file_name));
-    let _ = fs::remove_file(
-        folder_dir(instance_dir, folder).join(format!("{file_name}.xal.json")),
-    );
+    let _ = fs::remove_file(folder_dir(instance_dir, folder).join(format!("{file_name}.xal.json")));
 }
 
 pub(crate) fn entries(instance_dir: &Path, folder: &str) -> Vec<(String, ContentMetadata)> {
@@ -254,7 +248,10 @@ pub(crate) fn export_document(instance_dir: &Path) -> serde_json::Value {
 }
 
 pub(crate) fn import_document(instance_dir: &Path, value: &serde_json::Value) -> Result<()> {
-    let files = value.get("files").cloned().unwrap_or(serde_json::Value::Null);
+    let files = value
+        .get("files")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let entries: BTreeMap<String, ContentMetadata> = serde_json::from_value(files)?;
     import_entries(instance_dir, &entries)
 }
