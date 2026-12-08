@@ -14,11 +14,41 @@ function normalize(value: string): string {
     .trim();
 }
 
-function isRelevant(query: string, project: ProjectHit): boolean {
-  const needle = normalize(query);
-  if (!needle) return true;
-  const haystack = normalize(`${project.title} ${project.slug} ${project.author} ${project.description}`);
-  return haystack.includes(needle);
+function tokensOf(value: string): string[] {
+  const normalized = normalize(value);
+  return normalized ? normalized.split(" ").filter(Boolean) : [];
+}
+
+function wordMatch(query: string, project: ProjectHit): boolean {
+  const queryTokens = tokensOf(query);
+  if (!queryTokens.length) return true;
+  const haystack = new Set(tokensOf(`${project.title} ${project.slug} ${project.author}`));
+  return queryTokens.every((token) => haystack.has(token));
+}
+
+function relevanceRank(query: string, project: ProjectHit): number {
+  const target = normalize(query);
+  if (!target) return 0;
+  const title = normalize(project.title);
+  const slug = normalize(project.slug);
+  let score = 0;
+  if (slug === target) score += 100;
+  if (title === target) score += 80;
+  if (title.startsWith(target)) score += 40;
+  if (normalize(project.author) === target) score += 20;
+  if (title.includes(target)) score += 10;
+  return score;
+}
+
+function dedupe(list: ProjectHit[]): ProjectHit[] {
+  const seen = new Set<string>();
+  const merged: ProjectHit[] = [];
+  for (const item of list) {
+    if (seen.has(item.projectId)) continue;
+    seen.add(item.projectId);
+    merged.push(item);
+  }
+  return merged;
 }
 
 type Props = {
@@ -50,42 +80,34 @@ export function ModPicker({ provider, versionId, loader, selected, requireAll, o
     let cancelled = false;
     setLoading(true);
     setEmptyNote(undefined);
-    const timer = window.setTimeout(() => {
-      const request = provider === "curseforge"
-        ? api.searchCurseforge(trimmed, "mod", versionId, loader, 0, "relevance")
-        : provider === "horizon"
-          ? api.searchHorizon(trimmed, "mod", versionId, loader, 0, "relevance")
-          : api.search(trimmed, "mod", versionId, loader, 0, "relevance");
-      request
-        .then(async (hits) => {
+    const timer = window.setTimeout(async () => {
+      try {
+        if (provider === "curseforge") {
+          const [hits, bySlug] = await Promise.all([
+            api.searchCurseforge(trimmed, "mod", versionId, loader, 0, "relevance").catch(() => [] as ProjectHit[]),
+            api.searchCurseforgeBySlug(trimmed, "mod").catch(() => [] as ProjectHit[]),
+          ]);
           if (cancelled) return;
-          if (provider === "curseforge") {
-            const relevant = hits.filter((project) => isRelevant(trimmed, project));
-            if (relevant.length) {
-              setResults(relevant.slice(0, 6));
-              setError(undefined);
-              return;
-            }
-            // L'API CurseForge ignore parfois searchFilter : repli sur la recherche exacte par slug.
-            const fallback = await api.searchCurseforgeBySlug(trimmed, "mod").catch(() => []);
-            if (cancelled) return;
-            const filteredFallback = fallback.filter((project) => isRelevant(trimmed, project));
-            const resolved = filteredFallback.length ? filteredFallback : fallback;
-            if (resolved.length) {
-              setResults(resolved.slice(0, 6));
-              setError(undefined);
-            } else {
-              setResults([]);
-              setError(undefined);
-              setEmptyNote(`CurseForge ne renvoie pas de correspondance pertinente pour « ${trimmed} ». Réessayez plus tard.`);
-            }
-            return;
-          }
-          setResults(hits.slice(0, 6));
+          const relevant = dedupe([...bySlug, ...hits])
+            .filter((project) => wordMatch(trimmed, project))
+            .sort((left, right) => relevanceRank(trimmed, right) - relevanceRank(trimmed, left))
+            .slice(0, 6);
+          setResults(relevant);
           setError(undefined);
-        })
-        .catch((cause) => { if (!cancelled) { setResults([]); setError(errorMessage(cause)); } })
-        .finally(() => { if (!cancelled) setLoading(false); });
+          setEmptyNote(relevant.length ? undefined : `CurseForge ne renvoie pas de correspondance pertinente pour « ${trimmed} ». Réessayez plus tard.`);
+          return;
+        }
+        const hits = provider === "horizon"
+          ? await api.searchHorizon(trimmed, "mod", versionId, loader, 0, "relevance")
+          : await api.search(trimmed, "mod", versionId, loader, 0, "relevance");
+        if (cancelled) return;
+        setResults(hits.slice(0, 6));
+        setError(undefined);
+      } catch (cause) {
+        if (!cancelled) { setResults([]); setError(errorMessage(cause)); }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [query, provider, versionId, loader]);

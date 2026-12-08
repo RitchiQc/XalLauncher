@@ -411,8 +411,8 @@ describe("ProjectBrowser", () => {
 
   it("filtre les résultats CurseForge hors sujet et récupère le mod par slug", async () => {
     const noise: ProjectHit[] = [
-      { ...curseforgeProject, projectId: "111", slug: "mob-capture", title: "Mob Capture & Ally", description: "Capture mobs", author: "WADYASI" },
-      { ...curseforgeProject, projectId: "222", slug: "apotheosis-workbench", title: "Apotheosis Workbench", description: "Table", author: "max888" },
+      { ...curseforgeProject, projectId: "111", slug: "mob-capture", title: "Mob Capture & Ally", description: "Create mob capture parcels", author: "WADYASI" },
+      { ...curseforgeProject, projectId: "222", slug: "apotheosis-workbench", title: "Apotheosis Workbench", description: "Create powerful gear", author: "max888" },
     ];
     const create: ProjectHit = { ...curseforgeProject, projectId: "328085", slug: "create", title: "Create", description: "Aesthetic technology", author: "simibubi" };
     mocks.searchCurseforge.mockResolvedValue(noise);
@@ -423,6 +423,7 @@ describe("ProjectBrowser", () => {
 
     expect(await screen.findByText("Create")).toBeInTheDocument();
     expect(screen.queryByText("Mob Capture & Ally")).not.toBeInTheDocument();
+    expect(screen.queryByText("Apotheosis Workbench")).not.toBeInTheDocument();
     await waitFor(() => expect(mocks.searchCurseforgeBySlug).toHaveBeenCalledWith("create", "mod"));
   });
 
