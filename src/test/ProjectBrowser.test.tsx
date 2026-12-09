@@ -143,6 +143,7 @@ beforeEach(() => {
   mocks.installCurseforgeModpack.mockResolvedValue({
     instance: { id: "cf-pack", name: "JEI Pack", versionId: "1.21.1", loader: "fabric", color: "#8b5cf6", memoryMin: 512, memoryMax: 4096, resolutionWidth: 1280, resolutionHeight: 720, fullscreen: false, closeOnLaunch: false, jvmArguments: "", createdAt: "2025-03-01T00:00:00Z", totalPlaySeconds: 0 },
     skipped: [],
+    substituted: [],
   });
   mocks.inspectCurseforgeModpack.mockResolvedValue({ installable: true, packBlocked: false, fileCount: 12, blocked: [] });
   mocks.curseforgeKeyStatus.mockResolvedValue({ configured: true, source: "vault" });
@@ -332,6 +333,7 @@ describe("ProjectBrowser", () => {
     mocks.installCurseforgeModpack.mockResolvedValue({
       instance: { id: "cf-pack", name: "JEI Pack", versionId: "1.21.1", loader: "fabric", color: "#8b5cf6", memoryMin: 512, memoryMax: 4096, resolutionWidth: 1280, resolutionHeight: 720, fullscreen: false, closeOnLaunch: false, jvmArguments: "", createdAt: "2025-03-01T00:00:00Z", totalPlaySeconds: 0 },
       skipped: blocked,
+      substituted: [],
     });
     renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
     await screen.findByText("Sodium");
@@ -350,6 +352,61 @@ describe("ProjectBrowser", () => {
     expect(await screen.findByText("Modpack installé partiellement")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Ouvrir l’instance" }));
     expect(mocks.onModpackInstalled).toHaveBeenCalledWith(expect.objectContaining({ id: "cf-pack" }));
+  });
+
+  it("récupère automatiquement les mods bloqués identiques sur Modrinth", async () => {
+    const substituted = [{
+      projectId: "111",
+      name: "Structory",
+      substitute: { provider: "modrinth", projectId: "structory", versionId: "v1", fileName: "structory-1.20.1.jar" },
+    }];
+    mocks.searchCurseforge.mockResolvedValue([{ ...curseforgeProject, projectType: "modpack" }]);
+    mocks.inspectCurseforgeModpack.mockResolvedValue({ installable: true, packBlocked: false, fileCount: 42, blocked: substituted });
+    mocks.installCurseforgeModpack.mockResolvedValue({
+      instance: { id: "cf-pack", name: "JEI Pack", versionId: "1.21.1", loader: "fabric", color: "#8b5cf6", memoryMin: 512, memoryMax: 4096, resolutionWidth: 1280, resolutionHeight: 720, fullscreen: false, closeOnLaunch: false, jvmArguments: "", createdAt: "2025-03-01T00:00:00Z", totalPlaySeconds: 0 },
+      skipped: [],
+      substituted,
+    });
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+    await screen.findByText("Sodium");
+    fireEvent.click(screen.getByRole("button", { name: "CurseForge" }));
+    await screen.findByText("JEI");
+
+    fireEvent.click(screen.getByRole("button", { name: "Installer" }));
+
+    await waitFor(() => expect(mocks.installCurseforgeModpack).toHaveBeenCalledWith("238222", true));
+    expect(screen.queryByText("Téléchargement partiel")).not.toBeInTheDocument();
+    expect(mocks.onModpackInstalled).toHaveBeenCalledWith(expect.objectContaining({ id: "cf-pack" }));
+  });
+
+  it("sépare les mods récupérables des mods à télécharger manuellement", async () => {
+    const recoverable = {
+      projectId: "111",
+      name: "Structory",
+      substitute: { provider: "modrinth", projectId: "structory", versionId: "v1", fileName: "structory.jar" },
+    };
+    const manual = [
+      { projectId: "222", name: "Create Train Parts", url: "https://www.curseforge.com/minecraft/mc-mods/create-train-parts" },
+      { projectId: "333", name: "Better Lanterns", url: "https://www.curseforge.com/minecraft/mc-mods/better-lanterns" },
+    ];
+    mocks.searchCurseforge.mockResolvedValue([{ ...curseforgeProject, projectType: "modpack" }]);
+    mocks.inspectCurseforgeModpack.mockResolvedValue({ installable: true, packBlocked: false, fileCount: 42, blocked: [recoverable, ...manual] });
+    renderBrowser(<ProjectBrowser kind="modpack" onModpackInstalled={mocks.onModpackInstalled} />);
+    await screen.findByText("Sodium");
+    fireEvent.click(screen.getByRole("button", { name: "CurseForge" }));
+    await screen.findByText("JEI");
+
+    fireEvent.click(screen.getByRole("button", { name: "Installer" }));
+
+    expect(await screen.findByText("Téléchargement partiel")).toBeInTheDocument();
+    expect(screen.getByText("Structory")).toBeInTheDocument();
+    expect(screen.getByText(/Modrinth · structory\.jar/)).toBeInTheDocument();
+    expect(screen.getByText("Better Lanterns")).toBeInTheDocument();
+    expect(mocks.installCurseforgeModpack).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Installer sans les 2 mods restants" }));
+
+    await waitFor(() => expect(mocks.installCurseforgeModpack).toHaveBeenCalledWith("238222", true));
   });
 
   it("bloque l'installation d'un projet CurseForge interdit par son auteur", async () => {

@@ -240,7 +240,7 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   });
   const [scanning, setScanning] = useState<{ done: number; total: number }>();
   const [preflight, setPreflight] = useState<{ project: ProjectHit; data: CurseforgePackPreflight }>();
-  const [skipped, setSkipped] = useState<{ project: ProjectHit; instance: Instance; mods: BlockedMod[] }>();
+  const [skipped, setSkipped] = useState<{ project: ProjectHit; instance: Instance; mods: BlockedMod[]; recovered: BlockedMod[] }>();
   const [hydrated, setHydrated] = useState(false);
   const previousProvider = useRef(provider);
   const effectiveVersion = filterVersion || instance?.versionId;
@@ -645,11 +645,13 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
       const info = await perform(() => api.inspectCurseforgeModpack(project.projectId));
       setInstalling(undefined);
       if (!info) return;
-      if (!info.installable || info.blocked.length) {
+      // Les mods bloqués mais publiés à l'identique sur Modrinth sont récupérés
+      // pendant l'installation : seuls les mods restants justifient le dialogue.
+      if (!info.installable || info.blocked.some((mod) => !mod.substitute)) {
         setPreflight({ project, data: info });
         return;
       }
-      await installCurseforgeModpack(project, false);
+      await installCurseforgeModpack(project, info.blocked.length > 0);
       return;
     }
     if (!instance) return;
@@ -679,9 +681,10 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     setInstalling(undefined);
     if (!report) return;
     if (report.skipped.length) {
-      setSkipped({ project, instance: report.instance, mods: report.skipped });
+      setSkipped({ project, instance: report.instance, mods: report.skipped, recovered: report.substituted ?? [] });
       return;
     }
+    if (report.substituted?.length) notify(`${report.substituted.length} mod(s) bloqué(s) récupérés depuis Modrinth`, "success");
     onModpackInstalled?.(report.instance);
   }
 
@@ -723,6 +726,12 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
   }
 
   const showSkeletons = loading && results.length === 0;
+  // Mods bloqués récupérables (fichier identique sur Modrinth) et mods restants.
+  const preflightRecoverable = preflight?.data.blocked.filter((mod) => Boolean(mod.substitute)) ?? [];
+  const preflightManual = preflight?.data.blocked.filter((mod) => !mod.substitute) ?? [];
+  const preflightInstallLabel = preflightRecoverable.length
+    ? `Installer sans les ${preflightManual.length} mod${preflightManual.length > 1 ? "s" : ""} restant${preflightManual.length > 1 ? "s" : ""}`
+    : "Installer sans ces mods";
 
   function renderCard(row: PackRow) {
     const project = row.project;
@@ -805,18 +814,23 @@ export function ProjectBrowser({ kind, instance, installedContent = EMPTY_CONTEN
     </Modal> : null}
     {preflight ? <Modal title="Téléchargement partiel" description={`${preflight.project.title} ne peut pas être installé en entier via l’API CurseForge.`} onClose={() => setPreflight(undefined)}>
       {preflight.data.reason ? <p className="provider-note">{preflight.data.reason}</p> : null}
-      {preflight.data.blocked.length ? <>
-        <p className="provider-note">{preflight.data.blocked.length} mod(s) sur {preflight.data.fileCount} ne peuvent pas être téléchargés : leurs auteurs interdisent la distribution via l’API CurseForge.</p>
-        <ul className="blocked-list">{preflight.data.blocked.map((mod) => <li key={mod.projectId}><span>{mod.name}</span>{mod.url ? <a href={mod.url} onClick={(event) => { event.preventDefault(); void openUrl(mod.url as string); }}>Voir sur CurseForge</a> : null}</li>)}</ul>
+      {preflightRecoverable.length ? <>
+        <p className="provider-note"><strong>{preflightRecoverable.length} mod(s)</strong> sont récupérables automatiquement depuis Modrinth : l’auteur y publie exactement le même fichier (empreinte SHA-1 vérifiée).</p>
+        <ul className="blocked-list">{preflightRecoverable.map((mod) => <li key={mod.projectId}><span>{mod.name}</span><em className="blocked-hint">Modrinth · {mod.substitute?.fileName}</em></li>)}</ul>
+      </> : null}
+      {preflightManual.length ? <>
+        <p className="provider-note">{preflightManual.length} mod(s) sur {preflight.data.fileCount} ne peuvent pas être téléchargés : leurs auteurs interdisent la distribution via l’API CurseForge et le fichier est introuvable sur Modrinth.</p>
+        <ul className="blocked-list">{preflightManual.map((mod) => <li key={mod.projectId}><span>{mod.name}</span>{mod.url ? <a href={mod.url} onClick={(event) => { event.preventDefault(); void openUrl(mod.url as string); }}>Voir sur CurseForge</a> : null}</li>)}</ul>
         <p className="provider-note">Après l’installation, téléchargez ces mods sur curseforge.com puis ajoutez-les avec « Importer » dans l’onglet Mods de l’instance.</p>
       </> : null}
       <footer className="modal-footer">
         <Button variant="secondary" disabled={Boolean(installing)} onClick={() => setPreflight(undefined)}>Annuler</Button>
         <Button variant="secondary" onClick={() => void openUrl(projectUrl(preflight.project))}><ExternalLink size={16} />Page CurseForge</Button>
-        {preflight.data.installable ? <Button loading={installing === preflight.project.projectId} onClick={() => { const target = preflight.project; setPreflight(undefined); void installCurseforgeModpack(target, true); }}><Download size={16} />Installer sans ces mods</Button> : null}
+        {preflight.data.installable ? <Button loading={installing === preflight.project.projectId} onClick={() => { const target = preflight.project; setPreflight(undefined); void installCurseforgeModpack(target, true); }}><Download size={16} />{preflightInstallLabel}</Button> : null}
       </footer>
     </Modal> : null}
     {skipped ? <Modal title="Modpack installé partiellement" description={`« ${skipped.project.title} » a été installé sans ${skipped.mods.length} mod(s).`} onClose={finishPartialInstall}>
+      {skipped.recovered.length ? <p className="provider-note"><strong>{skipped.recovered.length} mod(s)</strong> bloqué(s) sur CurseForge ont été récupérés depuis Modrinth (fichier identique).</p> : null}
       <ul className="blocked-list">{skipped.mods.map((mod) => <li key={mod.projectId}><span>{mod.name}</span>{mod.url ? <a href={mod.url} onClick={(event) => { event.preventDefault(); void openUrl(mod.url as string); }}>Télécharger</a> : null}</li>)}</ul>
       <p className="provider-note">Ces mods sont introuvables via l’API : téléchargez-les sur curseforge.com, puis utilisez « Importer » dans l’onglet Mods de l’instance.</p>
       <footer className="modal-footer"><Button onClick={finishPartialInstall}>Ouvrir l’instance</Button></footer>

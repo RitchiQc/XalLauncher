@@ -234,7 +234,7 @@ pub async fn import_instance(
                 .map_err(|error| AppError::new(error.to_string()))?
         }
         Format::CurseForge => {
-            let (imported, skipped) = crate::providers::curseforge::pack::import_archive(
+            let (imported, outcome) = crate::providers::curseforge::pack::import_archive(
                 &state.client,
                 &state.store,
                 Some(&app),
@@ -246,11 +246,18 @@ pub async fn import_instance(
             .await?;
             let imported_files = count_files(&state.store.game_dir(&imported.id));
             let mut warnings = Vec::new();
-            if !skipped.is_empty() {
+            if !outcome.substituted.is_empty() {
                 warnings.push(format!(
-                    "{} mod(s) ignoré(s) : l’auteur interdit le téléchargement via l’API CurseForge ({}). Ajoutez-les manuellement depuis curseforge.com.",
-                    skipped.len(),
-                    skipped
+                    "{} mod(s) bloqué(s) sur CurseForge ont été récupérés depuis Modrinth (même fichier).",
+                    outcome.substituted.len()
+                ));
+            }
+            if !outcome.skipped.is_empty() {
+                warnings.push(format!(
+                    "{} mod(s) ignoré(s) : l’auteur interdit le téléchargement via l’API CurseForge et le fichier est introuvable sur Modrinth ({}). Ajoutez-les manuellement depuis curseforge.com.",
+                    outcome.skipped.len(),
+                    outcome
+                        .skipped
                         .iter()
                         .take(5)
                         .map(|item| item.name.as_str())

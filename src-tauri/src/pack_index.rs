@@ -18,6 +18,17 @@ const CACHE_TTL_SECONDS: u64 = 30 * 86_400;
 const FAILURE_TTL_SECONDS: u64 = 30 * 60;
 const MAX_PACKS_PER_CALL: usize = 48;
 
+/// Fichier identique (même empreinte) hébergé par un autre fournisseur.
+/// Permet de récupérer un mod bloqué par CurseForge sans contourner son refus.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedSubstitute {
+    pub provider: String,
+    pub project_id: String,
+    pub version_id: String,
+    pub file_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockedMod {
@@ -25,6 +36,8 @@ pub struct BlockedMod {
     pub name: String,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substitute: Option<BlockedSubstitute>,
 }
 
 /// Manifeste d'un modpack analysé par un fournisseur.
@@ -33,6 +46,10 @@ pub struct PackScan {
     pub project_ids: Vec<String>,
     pub file_names: Vec<String>,
     pub blocked_mods: Vec<BlockedMod>,
+    /// `true` seulement si [`PackScan::blocked_mods`] est exhaustif. L'analyse
+    /// de masse de l'explorateur laisse ce champ à `false` (quota CurseForge) :
+    /// seule la pré-vol d'installation calcule réellement les mods bloqués.
+    pub blocked_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +57,8 @@ pub struct PackScan {
 pub struct ModpackInstallReport {
     pub instance: crate::models::Instance,
     pub skipped: Vec<BlockedMod>,
+    /// Mods bloqués récupérés automatiquement (fichier identique trouvé ailleurs).
+    pub substituted: Vec<BlockedMod>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +79,9 @@ pub struct PackContents {
     pub unavailable_kind: Option<String>,
     #[serde(default)]
     pub blocked_mods: Vec<BlockedMod>,
+    /// `true` si la liste des mods bloqués a été calculée (pré-vol d'installation).
+    #[serde(default)]
+    pub blocked_complete: bool,
     pub resolved_at: String,
 }
 
@@ -199,6 +221,7 @@ async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> Pack
                 unavailable: None,
                 unavailable_kind: None,
                 blocked_mods: manifest.blocked_mods,
+                blocked_complete: manifest.blocked_complete,
                 resolved_at,
             };
             if let Err(error) = write_cached(&state.store, &contents) {
@@ -225,6 +248,7 @@ async fn scan(state: &crate::AppState, provider: &str, project_id: &str) -> Pack
                 unavailable_kind: Some(kind.clone()),
                 unavailable: Some(message.clone()),
                 blocked_mods: Vec::new(),
+                blocked_complete: false,
                 resolved_at,
             };
             if let Err(error) = write_cached(&state.store, &contents) {
@@ -398,6 +422,7 @@ mod tests {
             unavailable: None,
             unavailable_kind: None,
             blocked_mods: Vec::new(),
+            blocked_complete: false,
             resolved_at: "2026-01-01T00:00:00Z".into(),
         }
     }

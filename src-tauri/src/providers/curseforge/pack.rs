@@ -7,7 +7,8 @@ use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::models::{Instance, Loader, ProgressEvent};
 use crate::modpacks::{pack_relative, safe_relative};
-use crate::pack_index::{BlockedMod, ModpackInstallReport, PackScan};
+use crate::pack_index::{BlockedMod, BlockedSubstitute, ModpackInstallReport, PackScan};
+use crate::providers::substitute::{self, ModrinthFile};
 use crate::store::Store;
 use crate::transfer::{register_instance, sanitize_name, MAX_ENTRIES, MAX_TOTAL_BYTES};
 use chrono::Utc;
@@ -66,14 +67,12 @@ struct ModsResponse {
     data: Vec<CfMod>,
 }
 
-fn blocked_mod(project: &CfMod) -> BlockedMod {
+fn blocked_mod(project_id: u64, name: String, slug: Option<&str>) -> BlockedMod {
     BlockedMod {
-        project_id: project.id.to_string(),
-        name: project.name.clone(),
-        url: Some(format!(
-            "https://www.curseforge.com/minecraft/mc-mods/{}",
-            project.slug
-        )),
+        project_id: project_id.to_string(),
+        name,
+        url: slug.map(|slug| format!("https://www.curseforge.com/minecraft/mc-mods/{slug}")),
+        substitute: None,
     }
 }
 
@@ -206,7 +205,7 @@ pub async fn import_archive(
     custom_name: Option<String>,
     archive_prefix: &str,
     skip_blocked: bool,
-) -> Result<(Instance, Vec<BlockedMod>)> {
+) -> Result<(Instance, PackOutcome)> {
     let file = fs::File::open(&archive_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|_| AppError::new("Archive CurseForge invalide ou corrompue"))?;
@@ -231,8 +230,8 @@ pub async fn import_archive(
         .await
     }
     .await;
-    let skipped = match result {
-        Ok(skipped) => skipped,
+    let outcome = match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             let _ = fs::remove_dir_all(store.instance_dir(&id));
             return Err(error);
@@ -273,7 +272,7 @@ pub async fn import_archive(
             .join("curseforge-manifest.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
-    register_instance(store, instance).map(|instance| (instance, skipped))
+    register_instance(store, instance).map(|instance| (instance, outcome))
 }
 
 async fn bulk_mods(
@@ -320,24 +319,42 @@ async fn bulk_files(
     Ok(map)
 }
 
-async fn install_pack_files(
-    client: &reqwest::Client,
-    store: &Store,
-    app: Option<&AppHandle>,
-    manifest: &Manifest,
-    instance_dir: &std::path::Path,
-    skip_blocked: bool,
-) -> Result<Vec<BlockedMod>> {
-    let required: Vec<&ManifestFile> = manifest.files.iter().filter(|file| file.required).collect();
-    if required.is_empty() {
-        return Ok(Vec::new());
-    }
-    let key = api_key()?;
+struct PackJob {
+    project: CfMod,
+    file: CfFile,
+    project_type: String,
+}
+
+/// Fichier requis impossible (ou interdit) à télécharger via l'API CurseForge.
+struct BlockedEntry {
+    blocked: BlockedMod,
+    sha1: Option<String>,
+    project_type: String,
+    resolved: Option<ModrinthFile>,
+}
+
+/// Résultat d'une installation de fichiers de modpack.
+pub(crate) struct PackOutcome {
+    /// Mods impossibles à télécharger : à récupérer manuellement.
+    pub skipped: Vec<BlockedMod>,
+    /// Mods bloqués récupérés automatiquement (fichier identique ailleurs).
+    pub substituted: Vec<BlockedMod>,
+}
+
+fn sha1_of(file: &CfFile) -> Option<String> {
+    file.hashes
+        .iter()
+        .find(|hash| hash.algo == 1)
+        .map(|hash| hash.value.trim().to_lowercase())
+        .filter(|value| value.len() == 40)
+}
+
+fn unique_ids(required: &[&ManifestFile]) -> (Vec<u64>, Vec<u64>) {
     let mut mod_ids = Vec::new();
     let mut file_ids = Vec::new();
     let mut seen_mods = std::collections::HashSet::new();
     let mut seen_files = std::collections::HashSet::new();
-    for entry in &required {
+    for entry in required {
         if seen_mods.insert(entry.project_id) {
             mod_ids.push(entry.project_id);
         }
@@ -345,91 +362,219 @@ async fn install_pack_files(
             file_ids.push(entry.file_id);
         }
     }
+    (mod_ids, file_ids)
+}
+
+fn folder_for_content(project_type: &str) -> Result<&'static str> {
+    match project_type {
+        "mod" => Ok("mods"),
+        "resourcepack" => Ok("resourcepacks"),
+        "shader" => Ok("shaderpacks"),
+        _ => Err(AppError::new("Type de contenu non pris en charge")),
+    }
+}
+
+/// Répartit les fichiers requis entre téléchargements CurseForge et mods bloqués.
+///
+/// Aucun cas n'est fatal : un projet retiré de l'API ou un fichier supprimé
+/// devient un mod « bloqué » (récupérable ailleurs ou manuellement) au lieu de
+/// faire échouer toute l'installation.
+fn split_required(
+    required: &[&ManifestFile],
+    mods: &HashMap<u64, CfMod>,
+    files: &HashMap<u64, CfFile>,
+) -> (Vec<PackJob>, Vec<BlockedEntry>) {
+    let mut jobs = Vec::new();
+    let mut blocked = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in required {
+        if !seen.insert((entry.project_id, entry.file_id)) {
+            continue;
+        }
+        let project = mods.get(&entry.project_id);
+        let file = files.get(&entry.file_id);
+        let name = project
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| {
+                file.and_then(|file| file.display_name.clone())
+                    .filter(|name| !name.trim().is_empty())
+                    .map(|name| name.trim().to_string())
+                    .unwrap_or_else(|| format!("Projet {}", entry.project_id))
+            });
+        let project_type = project
+            .map(|project| project_type_from_class(project.class_id, "mod"))
+            .unwrap_or_else(|| "mod".to_string());
+        let allowed = project.is_some_and(|project| project.allow_mod_distribution != Some(false))
+            && file.is_some_and(|file| file.is_available);
+        match (project, file) {
+            (Some(project), Some(file)) if allowed => jobs.push(PackJob {
+                project: project.clone(),
+                file: file.clone(),
+                project_type,
+            }),
+            _ => blocked.push(BlockedEntry {
+                blocked: blocked_mod(
+                    entry.project_id,
+                    name,
+                    project.map(|project| project.slug.as_str()),
+                ),
+                sha1: file.and_then(sha1_of),
+                project_type,
+                resolved: None,
+            }),
+        }
+    }
+    (jobs, blocked)
+}
+
+/// Cherche un fichier binaire identique sur Modrinth (empreinte SHA-1).
+/// Un échec réseau n'est pas bloquant : les mods restent simplement manuels.
+async fn resolve_substitutes(client: &reqwest::Client, entries: &mut [BlockedEntry]) {
+    let hashes: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.sha1.clone())
+        .collect();
+    if hashes.is_empty() {
+        return;
+    }
+    let resolved = match substitute::resolve_by_sha1(client, &hashes).await {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            tracing::warn!("Récupération des mods bloqués depuis Modrinth ignorée : {error}");
+            return;
+        }
+    };
+    for entry in entries.iter_mut() {
+        let Some(sha1) = entry.sha1.as_deref() else {
+            continue;
+        };
+        let Some(file) = resolved.get(sha1) else {
+            continue;
+        };
+        entry.blocked.substitute = Some(BlockedSubstitute {
+            provider: "modrinth".into(),
+            project_id: file.project_id.clone(),
+            version_id: file.version_id.clone(),
+            file_name: file.file_name.clone(),
+        });
+        entry.resolved = Some(file.clone());
+    }
+}
+
+fn emit_progress(app: Option<&AppHandle>, current: usize, total: usize) {
+    let Some(app) = app else {
+        return;
+    };
+    let _ = app.emit(
+        "download-progress",
+        ProgressEvent {
+            operation: "modpack",
+            label: "Fichiers du modpack CurseForge",
+            current: current as u64,
+            total: total as u64,
+        },
+    );
+}
+
+async fn install_pack_files(
+    client: &reqwest::Client,
+    store: &Store,
+    app: Option<&AppHandle>,
+    manifest: &Manifest,
+    instance_dir: &std::path::Path,
+    skip_blocked: bool,
+) -> Result<PackOutcome> {
+    let required: Vec<&ManifestFile> = manifest.files.iter().filter(|file| file.required).collect();
+    if required.is_empty() {
+        return Ok(PackOutcome {
+            skipped: Vec::new(),
+            substituted: Vec::new(),
+        });
+    }
+    let key = api_key()?;
+    let (mod_ids, file_ids) = unique_ids(&required);
     let mods = bulk_mods(client, &key, &mod_ids).await?;
     let files = bulk_files(client, &key, &file_ids).await?;
-    let mut jobs = Vec::new();
-    let mut blocked: Vec<BlockedMod> = Vec::new();
-    let mut installed = std::collections::HashSet::new();
-    for entry in required {
-        if !installed.insert((entry.project_id, entry.file_id)) {
-            continue;
-        }
-        let project = mods.get(&entry.project_id).ok_or_else(|| {
-            AppError::new(format!(
-                "Mod CurseForge {} introuvable dans l’API",
-                entry.project_id
-            ))
-        })?;
-        if project.allow_mod_distribution == Some(false) {
-            if !blocked
-                .iter()
-                .any(|item| item.project_id == project.id.to_string())
-            {
-                blocked.push(blocked_mod(project));
-            }
-            continue;
-        }
-        let file = files.get(&entry.file_id).ok_or_else(|| {
-            AppError::new(format!(
-                "Fichier CurseForge {} introuvable dans l’API",
-                entry.file_id
-            ))
-        })?;
-        if !file.is_available {
-            return Err(AppError::new(format!(
-                "Le fichier de {} n’est pas disponible",
-                project.name
-            )));
-        }
-        let project_type = project_type_from_class(project.class_id, "mod");
-        jobs.push((project.clone(), file.clone(), project_type));
-    }
-    if !blocked.is_empty() && !skip_blocked {
+    let (jobs, mut blocked) = split_required(&required, &mods, &files);
+    resolve_substitutes(client, &mut blocked).await;
+    let (recovered, remaining): (Vec<BlockedEntry>, Vec<BlockedEntry>) = blocked
+        .into_iter()
+        .partition(|entry| entry.resolved.is_some());
+    if !remaining.is_empty() && !skip_blocked {
+        let names: Vec<BlockedMod> = remaining
+            .iter()
+            .map(|entry| entry.blocked.clone())
+            .collect();
         return Err(AppError::new(format!(
-            "{} mod(s) de ce modpack ne peuvent pas être téléchargés via l’API CurseForge ({}) : utilisez « Installer sans ces mods » ou téléchargez-les depuis curseforge.com.",
-            blocked.len(),
-            blocked_names(&blocked)
+            "{} mod(s) de ce modpack ne peuvent pas être téléchargés via l’API CurseForge et sont introuvables sur Modrinth ({}) : utilisez « Installer sans ces mods » ou téléchargez-les depuis curseforge.com.",
+            remaining.len(),
+            blocked_names(&names)
         )));
     }
-    let total = jobs.len();
+    let substituted: Vec<BlockedMod> = recovered
+        .iter()
+        .map(|entry| entry.blocked.clone())
+        .collect();
+    let total = jobs.len() + recovered.len();
     let concurrency = store.settings()?.download_concurrency.clamp(1, 32);
     let completed = Arc::new(AtomicUsize::new(0));
-    let _ = app.map(|app| {
-        app.emit(
-            "download-progress",
-            ProgressEvent {
-                operation: "modpack",
-                label: "Fichiers du modpack CurseForge",
-                current: 0,
-                total: total as u64,
-            },
-        )
-    });
-    stream::iter(jobs.into_iter().map(|(project, file, project_type)| {
+    emit_progress(app, 0, total);
+    stream::iter(jobs.into_iter().map(|job| {
         let app = app.cloned();
         let completed = completed.clone();
         let key = key.clone();
         async move {
-            install_file(client, &key, instance_dir, &project, &file, &project_type).await?;
+            install_file(
+                client,
+                &key,
+                instance_dir,
+                &job.project,
+                &job.file,
+                &job.project_type,
+            )
+            .await?;
             let current = completed.fetch_add(1, Ordering::Relaxed) + 1;
-            if let Some(app) = &app {
-                let _ = app.emit(
-                    "download-progress",
-                    ProgressEvent {
-                        operation: "modpack",
-                        label: "Fichiers du modpack CurseForge",
-                        current: current as u64,
-                        total: total as u64,
-                    },
-                );
-            }
+            emit_progress(app.as_ref(), current, total);
             Ok::<(), AppError>(())
         }
     }))
     .buffer_unordered(concurrency)
     .try_collect::<Vec<()>>()
     .await?;
-    Ok(blocked)
+    let mut recovered_jobs = Vec::new();
+    for entry in recovered {
+        if let Some(file) = entry.resolved {
+            recovered_jobs.push((entry.blocked.name, entry.project_type, file));
+        }
+    }
+    stream::iter(
+        recovered_jobs
+            .into_iter()
+            .map(|(name, project_type, file)| {
+                let app = app.cloned();
+                let completed = completed.clone();
+                async move {
+                    substitute::install(
+                        client,
+                        instance_dir,
+                        &name,
+                        folder_for_content(&project_type)?,
+                        &file,
+                    )
+                    .await?;
+                    let current = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    emit_progress(app.as_ref(), current, total);
+                    Ok::<(), AppError>(())
+                }
+            }),
+    )
+    .buffer_unordered(concurrency)
+    .try_collect::<Vec<()>>()
+    .await?;
+    Ok(PackOutcome {
+        skipped: remaining.into_iter().map(|entry| entry.blocked).collect(),
+        substituted,
+    })
 }
 
 async fn main_pack_file(
@@ -465,6 +610,28 @@ async fn main_pack_file(
                 .ok_or_else(|| AppError::new("Ce modpack n’a aucune archive"))
         }
     }
+}
+
+async fn pack_download_url(
+    client: &reqwest::Client,
+    key: &str,
+    project_id: u64,
+    file_id: u64,
+) -> Result<String> {
+    let url: DownloadUrlResponse = cf_json(
+        client,
+        key,
+        &format!("{API}/mods/{project_id}/files/{file_id}/download-url"),
+        "URL de téléchargement CurseForge",
+    )
+    .await?;
+    url.data
+        .filter(|url| url.starts_with("https://"))
+        .ok_or_else(|| {
+            AppError::new(
+                "Distribution restreinte : l’API CurseForge ne fournit aucune URL pour ce modpack",
+            )
+        })
 }
 
 #[tauri::command]
@@ -503,17 +670,7 @@ pub async fn install_curseforge_modpack(
     if file_name.is_empty() || file_name.contains(['/', '\\']) {
         return Err(AppError::new("Nom d’archive CurseForge dangereux"));
     }
-    let url: DownloadUrlResponse = cf_json(
-        &state.client,
-        &key,
-        &format!("{API}/mods/{project_id}/files/{}/download-url", file.id),
-        "URL de l’archive CurseForge",
-    )
-    .await?;
-    let url = url
-        .data
-        .filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| AppError::new("Aucune URL de téléchargement pour ce modpack"))?;
+    let url = pack_download_url(&state.client, &key, project_id, file.id).await?;
     let checksum = file
         .hashes
         .iter()
@@ -531,7 +688,7 @@ pub async fn install_curseforge_modpack(
         &project.name,
     )
     .await?;
-    let (mut instance, skipped) = import_archive(
+    let (mut instance, outcome) = import_archive(
         &state.client,
         &state.store,
         Some(&app),
@@ -549,7 +706,11 @@ pub async fn install_curseforge_modpack(
         }
         state.store.save_instances(&instances)?;
     }
-    Ok(ModpackInstallReport { instance, skipped })
+    Ok(ModpackInstallReport {
+        instance,
+        skipped: outcome.skipped,
+        substituted: outcome.substituted,
+    })
 }
 
 const MAX_PACK_BYTES: u64 = crate::pack_index::MAX_PACK_BYTES;
@@ -617,39 +778,35 @@ pub async fn modpack_project_ids(
             human_size(file.file_length)
         )));
     }
-    let url: DownloadUrlResponse = cf_json(
-        client,
-        &key,
-        &format!("{API}/mods/{project_id}/files/{}/download-url", file.id),
-        "URL de téléchargement CurseForge",
-    )
-    .await?;
-    let url = url
-        .data
-        .filter(|url| url.starts_with("https://"))
-        .ok_or_else(|| {
-            AppError::new(
-                "Distribution restreinte : l’API CurseForge ne fournit aucune URL pour ce modpack",
-            )
-        })?;
-    let version_id = file.id.to_string();
+    let url = pack_download_url(client, &key, project_id, file.id).await?;
+    let manifest = fetch_manifest(client, work_dir, project_id, &file, &url).await?;
+    Ok(PackScan {
+        version_id: file.id.to_string(),
+        project_ids: manifest_project_ids(&manifest),
+        file_names: Vec::new(),
+        blocked_mods: Vec::new(),
+        blocked_complete: false,
+    })
+}
+
+/// Lit le `manifest.json` d'une archive distante sans la télécharger en entier.
+async fn fetch_manifest(
+    client: &reqwest::Client,
+    work_dir: &Path,
+    project_id: u64,
+    file: &CfFile,
+    url: &str,
+) -> Result<Manifest> {
     match crate::zip_remote::read_entry(
         client,
-        &url,
+        url,
         &[MANIFEST_ENTRY],
         crate::pack_index::MAX_INDEX_BYTES,
     )
     .await
     {
         (_, crate::zip_remote::RemoteOutcome::Found(bytes)) => {
-            let content = String::from_utf8_lossy(&bytes);
-            let manifest = parse_manifest(&content)?;
-            return Ok(PackScan {
-                version_id,
-                project_ids: manifest_project_ids(&manifest),
-                file_names: Vec::new(),
-                blocked_mods: Vec::new(),
-            });
+            return parse_manifest(&String::from_utf8_lossy(&bytes));
         }
         (Some(total), crate::zip_remote::RemoteOutcome::TooLarge) => {
             return Err(AppError::new(format!(
@@ -676,7 +833,7 @@ pub async fn modpack_project_ids(
     let archive = work_dir.join(format!("curseforge-{project_id}-{}.zip", file.id));
     download_file_with_checksum(
         client,
-        &url,
+        url,
         &archive,
         None,
         None,
@@ -694,12 +851,7 @@ pub async fn modpack_project_ids(
     let (manifest, _) = read_manifest(&mut zip, "")?;
     drop(zip);
     let _ = fs::remove_file(&archive);
-    Ok(PackScan {
-        version_id,
-        project_ids: manifest_project_ids(&manifest),
-        file_names: Vec::new(),
-        blocked_mods: Vec::new(),
-    })
+    Ok(manifest)
 }
 
 #[tauri::command]
@@ -743,7 +895,7 @@ pub async fn inspect_curseforge_modpack(
         });
     }
     if let Some(cached) = crate::pack_index::read_cached(&state.store, "curseforge", &project_id) {
-        if cached.version_id == file.id.to_string() {
+        if cached.version_id == file.id.to_string() && cached.blocked_complete {
             return Ok(CurseforgePackPreflight {
                 installable: true,
                 pack_blocked: false,
@@ -753,35 +905,61 @@ pub async fn inspect_curseforge_modpack(
             });
         }
     }
+    // Pré-vol réel : on liste les fichiers bloqués une seule fois par version,
+    // puis le cache les restitue (30 jours) sans nouvelle requête.
     let work = crate::pack_index::work_dir(&state.store);
-    let manifest = modpack_project_ids(&state.client, &project_id, &work).await?;
+    let url = pack_download_url(&state.client, &key, numeric, file.id).await?;
+    let manifest = fetch_manifest(&state.client, &work, numeric, &file, &url).await?;
+    let project_ids = manifest_project_ids(&manifest);
+    let required: Vec<&ManifestFile> = manifest
+        .files
+        .iter()
+        .filter(|entry| entry.required)
+        .collect();
+    let mut blocked = Vec::new();
+    if !required.is_empty() {
+        let (mod_ids, file_ids) = unique_ids(&required);
+        let mods = bulk_mods(&state.client, &key, &mod_ids).await?;
+        let files = bulk_files(&state.client, &key, &file_ids).await?;
+        let (_, mut entries) = split_required(&required, &mods, &files);
+        resolve_substitutes(&state.client, &mut entries).await;
+        blocked = entries.into_iter().map(|entry| entry.blocked).collect();
+    }
     let _ = crate::pack_index::write_cached(
         &state.store,
         &crate::pack_index::PackContents {
             provider: "curseforge".into(),
             project_id: project_id.clone(),
-            version_id: manifest.version_id.clone(),
-            project_ids: manifest.project_ids.clone(),
-            file_names: manifest.file_names.clone(),
+            version_id: file.id.to_string(),
+            project_ids: project_ids.clone(),
+            file_names: Vec::new(),
             unavailable: None,
             unavailable_kind: None,
-            blocked_mods: manifest.blocked_mods.clone(),
+            blocked_mods: blocked.clone(),
+            blocked_complete: true,
             resolved_at: Utc::now().to_rfc3339(),
         },
     );
     Ok(CurseforgePackPreflight {
         installable: true,
         pack_blocked: false,
-        file_count: manifest.project_ids.len(),
-        blocked: manifest.blocked_mods,
+        file_count: project_ids.len(),
+        blocked,
         reason: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{loader_from_manifest, Manifest, ManifestLoader, ManifestMinecraft};
+    use super::{
+        loader_from_manifest, split_required, CfFile, CfMod, Manifest, ManifestFile,
+        ManifestLoader, ManifestMinecraft,
+    };
     use crate::models::Loader;
+    use crate::providers::curseforge::CfHash;
+    use std::collections::HashMap;
+
+    const SHA1: &str = "4f1c2a1d9b2f7e3c5a6b8d0e1f2a3b4c5d6e7f80";
 
     fn minecraft(version: &str, loader: Option<&str>) -> ManifestMinecraft {
         ManifestMinecraft {
@@ -839,5 +1017,96 @@ mod tests {
         assert_eq!(manifest.files[0].project_id, 238222);
         assert!(manifest.files[0].required);
         assert!(!manifest.files[1].required);
+    }
+
+    fn project(id: u64, allowed: Option<bool>) -> CfMod {
+        CfMod {
+            id,
+            name: format!("Mod {id}"),
+            slug: format!("mod-{id}"),
+            summary: String::new(),
+            authors: Vec::new(),
+            logo: None,
+            download_count: 0,
+            thumbs_up_count: 0,
+            class_id: Some(6),
+            latest_files_indexes: Vec::new(),
+            main_file_id: None,
+            allow_mod_distribution: allowed,
+        }
+    }
+
+    fn file(id: u64, available: bool) -> CfFile {
+        CfFile {
+            id,
+            file_name: format!("mod-{id}.jar"),
+            display_name: Some(format!("Mod {id}")),
+            release_type: 1,
+            file_date: String::new(),
+            file_length: 1,
+            game_versions: Vec::new(),
+            hashes: vec![CfHash {
+                value: SHA1.into(),
+                algo: 1,
+            }],
+            dependencies: Vec::new(),
+            is_available: available,
+        }
+    }
+
+    fn required(entries: &[(u64, u64)]) -> Vec<ManifestFile> {
+        entries
+            .iter()
+            .map(|(project_id, file_id)| ManifestFile {
+                project_id: *project_id,
+                file_id: *file_id,
+                required: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn splits_allowed_blocked_and_deleted_projects() {
+        let entries = required(&[(1, 10), (2, 20), (3, 30)]);
+        let refs: Vec<&ManifestFile> = entries.iter().collect();
+        let mut mods = HashMap::new();
+        mods.insert(1, project(1, Some(true)));
+        mods.insert(2, project(2, Some(false)));
+        let mut files = HashMap::new();
+        files.insert(10, file(10, true));
+        files.insert(20, file(20, true));
+        files.insert(30, file(30, true));
+
+        let (jobs, blocked) = split_required(&refs, &mods, &files);
+
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].project.id, 1);
+        assert_eq!(jobs[0].project_type, "mod");
+        assert_eq!(blocked.len(), 2);
+        assert_eq!(blocked[0].blocked.name, "Mod 2");
+        assert_eq!(blocked[0].sha1.as_deref(), Some(SHA1));
+        assert!(blocked[0].blocked.substitute.is_none());
+        assert_eq!(blocked[1].blocked.project_id, "3");
+        assert_eq!(blocked[1].sha1.as_deref(), Some(SHA1));
+        assert!(blocked[1].blocked.url.is_none());
+    }
+
+    #[test]
+    fn treats_unavailable_files_as_blocked() {
+        let entries = required(&[(1, 10)]);
+        let refs: Vec<&ManifestFile> = entries.iter().collect();
+        let mut mods = HashMap::new();
+        mods.insert(1, project(1, Some(true)));
+        let mut files = HashMap::new();
+        files.insert(10, file(10, false));
+
+        let (jobs, blocked) = split_required(&refs, &mods, &files);
+
+        assert!(jobs.is_empty());
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            blocked[0].blocked.url.as_deref(),
+            Some("https://www.curseforge.com/minecraft/mc-mods/mod-1")
+        );
     }
 }

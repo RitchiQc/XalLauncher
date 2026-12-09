@@ -1,16 +1,31 @@
 name: Release Windows
 
+# Déclenchement principal : Actions > Release Windows > Run workflow (branche main).
+# La branche main garde la même portée de cache d'une release à l'autre, alors
+# qu'un tag repart d'un cache vide (caches GitHub Actions cloisonnés par ref).
+# Le déclenchement par tag reste possible en secours, mais recompile davantage.
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version à publier (X.Y.Z, sans le v)"
+        required: true
+        type: string
   push:
     tags: ['v*']
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  windows:
+  # Tests en profil dev, exécutés EN PARALLÈLE de la compilation de release :
+  # le chemin critique ne paie plus la compilation de test en release.
+  tests:
     runs-on: windows-latest
-    environment: release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -21,6 +36,57 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           workspaces: src-tauri
+          shared-key: tests
+      - name: Exclure les dossiers de compilation de Microsoft Defender
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP" -ErrorAction Stop
+            Write-Host "Exclusions Defender appliquées."
+          } catch {
+            Write-Warning "Exclusions Defender ignorées : $($_.Exception.Message)"
+          }
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  # Compilation, signature et préparation des artefacts.
+  build:
+    runs-on: windows-latest
+    environment: release
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: src-tauri
+          shared-key: build
+      - name: Localiser le cache du toolchain Tauri (NSIS)
+        shell: pwsh
+        run: |
+          "TAURI_CACHE=$env:LOCALAPPDATA\tauri" >> $env:GITHUB_ENV
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.TAURI_CACHE }}
+          key: tauri-tools-${{ runner.os }}-v1
+      - name: Exclure les dossiers de compilation de Microsoft Defender
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP" -ErrorAction Stop
+            Write-Host "Exclusions Defender appliquées."
+          } catch {
+            Write-Warning "Exclusions Defender ignorées : $($_.Exception.Message)"
+          }
       - run: npm ci
       - name: Vérifier la clé CurseForge
         shell: pwsh
@@ -30,13 +96,24 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:XAL_CURSEFORGE_API_KEY)) {
             throw "Le secret de dépôt XAL_CURSEFORGE_API_KEY est requis pour une release publique."
           }
+      - name: Déterminer la version et le tag
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $raw = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { $env:GITHUB_REF_NAME }
+          $version = $raw.Trim().TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Version invalide : $raw (attendu X.Y.Z)" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version ciblée : $version (tag v$version)"
       - name: Aligner la version sur le tag
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           $version = $env:RELEASE_TAG.TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Tag de release invalide : $env:RELEASE_TAG" }
           npm version $version --no-git-tag-version --allow-same-version
           $cargo = Get-Content 'src-tauri/Cargo.toml' -Raw
           $cargo = $cargo -replace '(?m)^version = "\d+\.\d+\.\d+[^"]*"', "version = `"$version`""
@@ -44,9 +121,8 @@ jobs:
           $packageVersion = (Get-Content 'package.json' -Raw | ConvertFrom-Json).version
           if ($packageVersion -ne $version) { throw "package.json non synchronisé : $packageVersion au lieu de $version" }
           if (-not (Select-String -Path 'src-tauri/Cargo.toml' -Pattern "^version = `"$([regex]::Escape($version))`"$")) { throw "src-tauri/Cargo.toml non synchronisé sur $version" }
-          Write-Host "Version synchronisée depuis $env:RELEASE_TAG : package.json=$packageVersion, Cargo.toml=$version"
-      - run: npm test
-      - run: cargo test --release --manifest-path src-tauri/Cargo.toml
+          Write-Host "Version synchronisée : package.json=$packageVersion, Cargo.toml=$version"
+
       - name: Build and sign XalLauncher
         run: npm run tauri build
         env:
@@ -58,8 +134,10 @@ jobs:
       - name: Commit version bump
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          TRIGGER: ${{ github.event_name }}
         run: |
+          if ($env:TRIGGER -ne 'workflow_dispatch') { Write-Host "Déclenchement par tag : bump non poussé."; exit 0 }
           $version = $env:RELEASE_TAG.TrimStart('v')
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,7 +148,7 @@ jobs:
       - name: Prepare updater manifest
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           $tag = $env:RELEASE_TAG
           $version = $tag.TrimStart('v')
@@ -106,7 +184,7 @@ jobs:
       - name: Generate and sign SHA256SUMS
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -128,9 +206,27 @@ jobs:
           npm.cmd run tauri signer sign "$sums"
           if (-not (Test-Path -LiteralPath "$sums.sig")) { throw "Signature SHA256SUMS absente" }
           Write-Host "SHA256SUMS signé pour $tag"
+      - name: Publier les artefacts du job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nsis-bundle
+          if-no-files-found: error
+          retention-days: 7
+          path: src-tauri/target/release/bundle/nsis
+
+  # Publie uniquement si les tests ET le build ont réussi, sans sérialiser le build.
+  publish:
+    runs-on: windows-latest
+    needs: [tests, build]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: nsis-bundle
+          path: src-tauri/target/release/bundle/nsis
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ needs.build.outputs.tag }}
           draft: false
           prerelease: false
           generate_release_notes: true
@@ -140,3 +236,4 @@ jobs:
             src-tauri/target/release/bundle/nsis/SHA256SUMS.sig
             src-tauri/target/release/bundle/nsis/XalLauncher-*-setup.exe
             src-tauri/target/release/bundle/nsis/XalLauncher-*-setup.exe.sig
+

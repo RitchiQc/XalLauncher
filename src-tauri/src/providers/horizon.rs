@@ -1443,6 +1443,7 @@ pub async fn modpack_project_ids(
         project_ids: ids,
         file_names: Vec::new(),
         blocked_mods: Vec::new(),
+        blocked_complete: false,
     })
 }
 

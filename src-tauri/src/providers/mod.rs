@@ -4,3 +4,4 @@ pub mod curseforge;
 pub mod fingerprint;
 pub mod horizon;
 pub mod modrinth;
+pub mod substitute;

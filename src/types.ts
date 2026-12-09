@@ -203,10 +203,19 @@ export interface ProjectHit {
   distributionBlocked?: boolean;
 }
 
+export interface BlockedSubstitute {
+  provider: string;
+  projectId: string;
+  versionId: string;
+  fileName: string;
+}
+
 export interface BlockedMod {
   projectId: string;
   name: string;
   url?: string;
+  /** Fichier identique récupérable chez un autre fournisseur (Modrinth). */
+  substitute?: BlockedSubstitute;
 }
 
 export interface CurseforgePackPreflight {
@@ -220,6 +229,8 @@ export interface CurseforgePackPreflight {
 export interface ModpackInstallReport {
   instance: Instance;
   skipped: BlockedMod[];
+  /** Mods bloqués récupérés automatiquement depuis Modrinth. */
+  substituted?: BlockedMod[];
 }
 
 export interface SearchFilters {
@@ -246,6 +257,8 @@ export interface PackContents {
   /** `restricted`, `quota`, `too_large` ou `error`. */
   unavailableKind?: string;
   blockedMods?: BlockedMod[];
+  /** `true` si `blockedMods` a réellement été calculé (pré-vol d'installation). */
+  blockedComplete?: boolean;
   resolvedAt: string;
 }
 
