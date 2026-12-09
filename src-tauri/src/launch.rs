@@ -388,6 +388,25 @@ fn substitute(template: &str, values: &[(String, String)]) -> String {
         })
 }
 
+fn ignore_game_jar(jvm: &mut [String], jar_name: &str) {
+    if jar_name.is_empty() {
+        return;
+    }
+    for argument in jvm.iter_mut() {
+        let Some(list) = argument.strip_prefix("-DignoreList=").map(str::to_string) else {
+            continue;
+        };
+        if list
+            .split(',')
+            .any(|entry| !entry.trim().is_empty() && jar_name.starts_with(entry.trim()))
+        {
+            continue;
+        }
+        argument.push(',');
+        argument.push_str(jar_name);
+    }
+}
+
 fn resolve_main_class(profiles: &[Value]) -> Result<String> {
     profiles
         .iter()
@@ -572,6 +591,10 @@ pub async fn launch_instance(
         "Jeu Minecraft",
     )
     .await?;
+    let game_jar_name = game_jar
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
     libraries.push(game_jar);
     let main_class = resolve_main_class(&profiles)?;
     let assets_index = base["assetIndex"]["id"].as_str().unwrap_or("legacy");
@@ -656,6 +679,7 @@ pub async fn launch_instance(
     if instance.modules.performance && instance.modules.performance_jvm {
         crate::modules::apply_performance_jvm(&mut jvm, performance_cores);
     }
+    ignore_game_jar(&mut jvm, &game_jar_name);
     if !jvm
         .iter()
         .any(|argument| argument == "-cp" || argument == "-classpath")
@@ -907,7 +931,8 @@ pub fn read_instance_log(id: String, state: tauri::State<'_, crate::AppState>) -
 #[cfg(test)]
 mod tests {
     use super::{
-        quick_play_supported, rules_allow, server_arguments, substitute, validate_artifact_path,
+        ignore_game_jar, quick_play_supported, rules_allow, server_arguments, substitute,
+        validate_artifact_path,
     };
     use serde_json::json;
 
@@ -937,6 +962,22 @@ mod tests {
             substitute("--username ${player}", &values),
             "--username Xaltar"
         );
+    }
+
+    #[test]
+    fn appends_the_real_client_jar_to_the_ignore_list() {
+        let mut jvm = vec!["-DignoreList=client-extra,neoforge-21.1.265.jar".to_string()];
+        ignore_game_jar(&mut jvm, "1.21.1.jar");
+        assert_eq!(
+            jvm[0],
+            "-DignoreList=client-extra,neoforge-21.1.265.jar,1.21.1.jar"
+        );
+        let mut covered = vec!["-DignoreList=client-extra,1.21.1.jar".to_string()];
+        ignore_game_jar(&mut covered, "1.21.1.jar");
+        assert_eq!(covered[0], "-DignoreList=client-extra,1.21.1.jar");
+        let mut vanilla = vec!["-Xmx4096M".to_string()];
+        ignore_game_jar(&mut vanilla, "1.21.1.jar");
+        assert_eq!(vanilla[0], "-Xmx4096M");
     }
 
     #[test]

@@ -26,6 +26,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Versions release et snapshots du manifeste officiel Mojang, avec source officielle de repli et nouvelle tentative en cas d’échec réseau.
 - Vanilla, Fabric, Quilt, Forge et NeoForge, ainsi que **Horizon**, le client natif Rust de Minecraft Java Edition 26.3.
 - Installateurs Forge et NeoForge exécutés dans le dossier de données avec un `launcher_profiles.json` minimal créé **à la demande** (jamais écrasé s’il existe, et ignoré si `launcher_profiles_microsoft_store.json` est déjà présent) : l’erreur « There is no minecraft launcher profile » ne peut plus bloquer l’installation. Leur journal est écrit dans `cache/` et joint au message d’erreur en cas d’échec.
+- L’`ignoreList` de BootstrapLauncher est complété avec le **nom réel du jar client** (`versions/<version>/<version>.jar`) juste avant le lancement : les instances Forge et NeoForge 1.17+ ne peuvent plus échouer sur l’erreur JPMS `Modules minecraft and _1._21._1 export package net.minecraft.obfuscate` (jar Minecraft chargé deux fois dans la couche de modules).
 - Détection automatique de la version Java requise ou choix explicite de **Java 8, 11, 17, 21 ou 25** par instance, avec installation et vérification d’Eclipse Temurin.
 - Téléchargements HTTPS vérifiés du client, des bibliothèques, des natives et des assets.
 - Reprise des téléchargements, tentatives automatiques et vérification SHA-1, SHA-256 ou SHA-512 selon les métadonnées disponibles.

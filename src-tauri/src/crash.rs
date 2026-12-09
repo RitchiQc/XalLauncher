@@ -132,6 +132,14 @@ pub fn analyze(instance_id: &str, text: &str, crash_file: Option<String>) -> Cra
                 .into(),
         });
     }
+    if lower.contains("resolutionexception") && lower.contains("export package") {
+        causes.push(CrashCause {
+            id: "jpms".into(),
+            title: "Modules Java en conflit".into(),
+            detail: "Le jar Minecraft a été chargé deux fois dans la couche de modules NeoForge/Forge (ignoreList incomplet).".into(),
+            action: "Mettez XalLauncher à jour puis relancez l’instance ; le lancement reconfigure seul les modules du modloader.".into(),
+        });
+    }
     if lower.contains("address already in use") {
         causes.push(CrashCause {
             id: "port".into(),
@@ -253,6 +261,16 @@ mod tests {
             None,
         );
         assert!(report.causes.iter().any(|cause| cause.id == "java"));
+    }
+
+    #[test]
+    fn detects_jpms_module_conflict() {
+        let report = analyze(
+            "instance",
+            "java.lang.module.ResolutionException: Modules _1._21._1 and minecraft export package net.minecraft.obfuscate to module irons_lib",
+            None,
+        );
+        assert!(report.causes.iter().any(|cause| cause.id == "jpms"));
     }
 
     #[test]
