@@ -75,25 +75,25 @@ pub async fn prepare(
                 "Installateur du modloader",
             )
             .await?;
+            ensure_launcher_profile(store.root())?;
+            let work_dir = installer.parent().unwrap_or_else(|| store.root());
+            let installer_log = work_dir.join(format!(
+                "{}.log",
+                installer.file_name().unwrap_or_default().to_string_lossy()
+            ));
             let output = tokio::process::Command::new(java)
                 .arg("-jar")
                 .arg(&installer)
                 .arg("--installClient")
                 .arg(store.root())
-                .current_dir(store.root())
+                .current_dir(work_dir)
                 .output()
                 .await
                 .context("Exécution de l’installateur du modloader")?;
+            let details = installer_output(&output, &installer_log);
             if !output.status.success() {
-                let log = String::from_utf8_lossy(&output.stderr);
-                let log = if log.trim().is_empty() {
-                    String::from_utf8_lossy(&output.stdout)
-                } else {
-                    log
-                };
                 return Err(AppError::new(format!(
-                    "L’installateur du modloader a échoué : {}",
-                    log.chars().take(1200).collect::<String>()
+                    "L’installateur du modloader a échoué : {details}"
                 )));
             }
             let id = find_installed_profile(store, instance)?;
@@ -106,6 +106,38 @@ pub async fn prepare(
             Ok((id, profile))
         }
     }
+}
+
+fn ensure_launcher_profile(root: &Path) -> Result<()> {
+    if root.join("launcher_profiles.json").exists()
+        || root.join("launcher_profiles_microsoft_store.json").exists()
+    {
+        return Ok(());
+    }
+    let profile = serde_json::json!({
+        "profiles": {},
+        "settings": {},
+        "version": 3
+    });
+    std::fs::write(
+        root.join("launcher_profiles.json"),
+        serde_json::to_vec_pretty(&profile)?,
+    )?;
+    Ok(())
+}
+
+fn installer_output(output: &std::process::Output, log_path: &Path) -> String {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    text.push_str(&std::fs::read_to_string(log_path).unwrap_or_default());
+    let _ = std::fs::remove_file(log_path);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "aucune sortie de l’installateur".into();
+    }
+    let characters: Vec<char> = trimmed.chars().collect();
+    let start = characters.len().saturating_sub(1200);
+    characters[start..].iter().collect()
 }
 
 fn find_installed_profile(store: &Store, instance: &Instance) -> Result<String> {
@@ -175,7 +207,44 @@ pub fn maven_path(coordinate: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::maven_path;
+    use super::{ensure_launcher_profile, maven_path};
+
+    #[test]
+    fn writes_launcher_profile_when_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        ensure_launcher_profile(directory.path()).unwrap();
+        let content =
+            std::fs::read_to_string(directory.path().join("launcher_profiles.json")).unwrap();
+        let profile: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert!(profile["profiles"].is_object());
+        assert_eq!(profile["version"], 3);
+    }
+
+    #[test]
+    fn keeps_existing_launcher_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("launcher_profiles.json");
+        std::fs::write(&path, "{\"profiles\":{\"keep\":{}}}").unwrap();
+        ensure_launcher_profile(directory.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"profiles\":{\"keep\":{}}}"
+        );
+    }
+
+    #[test]
+    fn accepts_microsoft_store_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory
+                .path()
+                .join("launcher_profiles_microsoft_store.json"),
+            "{}",
+        )
+        .unwrap();
+        ensure_launcher_profile(directory.path()).unwrap();
+        assert!(!directory.path().join("launcher_profiles.json").exists());
+    }
 
     #[test]
     fn converts_maven_coordinates() {
