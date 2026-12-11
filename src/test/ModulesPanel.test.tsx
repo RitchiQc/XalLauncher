@@ -138,4 +138,20 @@ describe("ModulesPanel", () => {
     expect(screen.queryByRole("button", { name: /^Appliquer/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Revenir à ZGC" })).toBeNull();
   });
+
+  it("signale une analyse en cours qui ne mesure encore aucune pause", async () => {
+    mocks.readGcScan.mockResolvedValue({
+      instanceId: "instance-1", preset: "zgc_generational", samples: 0, pauseAvgMs: 0, pauseMaxMs: 0,
+      gcTimePercent: 0, heapUsedMb: 2048, heapMaxMb: 4096, allocationMbPerMin: null,
+      elapsedSeconds: 12, confidence: "faible", recommendation: "zgc_generational",
+      reasons: [], running: true, updatedAt: "2026-01-02T00:00:00Z",
+    });
+    renderPanel(makeInstance({
+      javaMajor: 21,
+      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+    }));
+
+    expect(await screen.findByText(/Aucune pause GC mesurée/)).toBeInTheDocument();
+    expect(screen.queryByText("Comparaison des sessions")).toBeNull();
+  });
 });

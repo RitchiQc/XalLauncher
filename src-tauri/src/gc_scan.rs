@@ -238,12 +238,30 @@ fn parse_legacy(line: &str) -> Option<GcSample> {
     })
 }
 
+/// Reconnaît un champ de tags du log unifié contenant `gc` : `[gc]`,
+/// `[gc,phases]`, `[gc,phases,start]`… Indispensable pour ZGC, qui journalise
+/// ses pauses sous `[gc,phases]` et non sous `[gc]`.
+fn has_gc_tag(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(start) = rest.find('[') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(']') else {
+            return false;
+        };
+        if after[..end].split(',').any(|tag| tag.trim() == "gc") {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
 pub fn parse_sample(line: &str) -> Option<GcSample> {
     let trimmed = line.trim_end_matches(['\r', '\n']).trim();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.contains("[gc]") {
+    if has_gc_tag(trimmed) {
         return parse_unified(trimmed);
     }
     if (trimmed.contains("[GC") || trimmed.contains("[Full GC")) && trimmed.contains("secs") {
@@ -572,7 +590,9 @@ pub fn append_jvm_flags(jvm: &mut Vec<String>, java_major: u64, log_path: &Path)
     }
     let path = log_path.to_string_lossy().replace('\\', "/");
     if java_major >= 9 {
-        jvm.push(format!("-Xlog:gc:file={path}:time,uptime,level,tags"));
+        // `gc*` est indispensable : ZGC journalise ses pauses sous `[gc,phases]`
+        // et un sélecteur `gc` seul ne retiendrait que le tagset exact `{gc}`.
+        jvm.push(format!("-Xlog:gc*:file={path}:time,uptime,level,tags"));
     } else {
         jvm.push(format!("-Xloggc:{path}"));
         jvm.push("-XX:+PrintGCDetails".into());
@@ -709,7 +729,7 @@ mod tests {
 
     #[test]
     fn parses_zgc_and_shenandoah_pauses_without_heap() {
-        let zgc = parse_sample("[1.234s][info][gc] GC(4) Pause Mark Start 0.023ms")
+        let zgc = parse_sample("[1.234s][info][gc,phases] GC(4) Pause Mark Start 0.023ms")
             .expect("pause ZGC reconnue");
         assert!((zgc.pause_ms - 0.023).abs() < f64::EPSILON);
         assert!(zgc.heap_used_mb.is_none());
@@ -717,6 +737,26 @@ mod tests {
         let shenandoah = parse_sample("[9.876s][info][gc] GC(7) Pause Final Mark 1.204ms")
             .expect("pause Shenandoah reconnue");
         assert!((shenandoah.pause_ms - 1.204).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn parses_zgc_generational_phase_lines() {
+        let starts = parse_sample("[1.234s][info][gc,phases] GC(0) Pause Mark Start 0.015ms")
+            .expect("pause Mark Start reconnue");
+        assert!((starts.pause_ms - 0.015).abs() < f64::EPSILON);
+
+        let ends = parse_sample("[1.245s][info][gc,phases] GC(0) Pause Mark End 0.017ms")
+            .expect("pause Mark End reconnue");
+        assert!((ends.pause_ms - 0.017).abs() < f64::EPSILON);
+
+        let relocate = parse_sample("[1.260s][info][gc,phases] GC(0) Pause Relocate Start 0.011ms")
+            .expect("pause Relocate Start reconnue");
+        assert!((relocate.pause_ms - 0.011).abs() < f64::EPSILON);
+
+        assert!(
+            parse_sample("[1.270s][info][gc,phases,start] GC(0) Phase Mark Start 1234.567ms")
+                .is_none()
+        );
     }
 
     #[test]
@@ -917,7 +957,7 @@ mod tests {
             std::path::Path::new("C:/game/logs/xal-gc.log"),
         );
         assert_eq!(jvm.len(), 1);
-        assert!(jvm[0].starts_with("-Xlog:gc:file=C:/game/logs/xal-gc.log"));
+        assert!(jvm[0].starts_with("-Xlog:gc*:file=C:/game/logs/xal-gc.log"));
 
         let mut legacy = Vec::new();
         append_jvm_flags(

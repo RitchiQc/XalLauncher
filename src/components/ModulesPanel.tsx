@@ -94,7 +94,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
             <div><dt>Pauses</dt><dd>{Math.round(scan.pauseAvgMs)} ms moy. · {Math.round(scan.pauseMaxMs)} ms max</dd></div>
             <div><dt>Temps GC</dt><dd>{scan.gcTimePercent.toFixed(1)} %</dd></div>
             <div><dt>Heap</dt><dd>{Math.round(scan.heapUsedMb)} / {Math.round(scan.heapMaxMb || instance.memoryMax)} Mo</dd></div>
-            <div><dt>Collectes</dt><dd>{scan.samples} · {Math.round(scan.elapsedSeconds)} s</dd></div>
+            <div><dt>Pauses mesurées</dt><dd>{scan.samples} · {Math.round(scan.elapsedSeconds)} s</dd></div>
           </dl>
           <p className="module-note">Recommandé : <strong>{recommended?.label}</strong> — {scan.reasons.join(" · ")}</p>
           {canApplyRecommendation && recommended ? <Button variant="secondary" onClick={() => void update({ performanceGc: recommended.key, performanceJvm: true })}>Appliquer {recommended.label}</Button> : null}
@@ -111,7 +111,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
               </div>;
             })}
           </div> : null}
-        </div> : <div className="gc-scan"><header><Activity size={15} /><strong>Analyse GC</strong></header><p className="module-note">Lancez le jeu : XalLauncher écrit un journal GC local (<code>xal-gc.log</code>) pour tous les collecteurs (G1, ZGC, Shenandoah), mesure les pauses et recommande un preset après quelques minutes. L’historique des sessions permet de comparer un changement de GC.</p></div>}
+        </div> : scan && scan.running ? <div className="gc-scan running"><header><Activity size={15} /><strong>Analyse GC en direct</strong></header><p className="module-note">Aucune pause GC mesurée pour l’instant en {gcPresetInfo(scan.preset).label}. Si cela persiste, vérifiez que <code>logs/xal-gc.log</code> se remplit puis relancez le jeu.</p></div> : <div className="gc-scan"><header><Activity size={15} /><strong>Analyse GC</strong></header><p className="module-note">Lancez le jeu : XalLauncher écrit un journal GC local (<code>xal-gc.log</code>) pour tous les collecteurs (G1, ZGC, Shenandoah), mesure les pauses et recommande un preset après quelques minutes. L’historique des sessions permet de comparer un changement de GC.</p></div>}
       </ModuleCard>
 
       <ModuleCard icon={<Sparkles />} title="Branding XalLauncher" description="Panorama nébuleuse HD pré-calculé, splashs, icône de pack et titre de fenêtre XalLauncher." enabled={modules.branding} onToggle={(value) => void update({ branding: value })}>
