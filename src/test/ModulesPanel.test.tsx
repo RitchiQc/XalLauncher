@@ -154,4 +154,21 @@ describe("ModulesPanel", () => {
     expect(await screen.findByText(/Aucune pause GC mesurée/)).toBeInTheDocument();
     expect(screen.queryByText("Comparaison des sessions")).toBeNull();
   });
+
+  it("affiche les pauses ZGC en microsecondes sans arrondir à zéro", async () => {
+    mocks.readGcScan.mockResolvedValue({
+      instanceId: "instance-1", preset: "zgc_generational", samples: 405, pauseAvgMs: 0.008, pauseMaxMs: 0.061,
+      gcTimePercent: 0.0012, heapUsedMb: 6566, heapMaxMb: 10240, allocationMbPerMin: 834,
+      elapsedSeconds: 311, confidence: "élevée", recommendation: "zgc_generational",
+      reasons: ["Pauses max 61 µs"], running: true, updatedAt: "2026-01-02T00:00:00Z",
+    });
+    renderPanel(makeInstance({
+      javaMajor: 25,
+      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+    }));
+
+    expect(await screen.findByText("8 µs moy. · 61 µs max")).toBeInTheDocument();
+    expect(screen.getByText("0.001 %")).toBeInTheDocument();
+    expect(screen.getByText("6566 / 10240 Mo")).toBeInTheDocument();
+  });
 });

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Activity, Gauge, Save, ShieldAlert, Sparkles } from "lucide-react";
 import { Button, Toggle } from "@/components/UI";
 import { api } from "@/lib/api";
+import { formatGcPercent, formatMilliseconds } from "@/lib/format";
 import { effectiveJava, gcPresetInfo, gcPresets } from "@/lib/java";
 import { useLauncher } from "@/state/LauncherContext";
 import { defaultModules } from "@/types";
@@ -91,8 +92,8 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
         {scan && scan.samples > 0 ? <div className={scan.running ? "gc-scan running" : "gc-scan"}>
           <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{gcPresetInfo(scan.preset).label} · {scan.confidence}</small></header>
           <dl className="gc-metrics">
-            <div><dt>Pauses</dt><dd>{Math.round(scan.pauseAvgMs)} ms moy. · {Math.round(scan.pauseMaxMs)} ms max</dd></div>
-            <div><dt>Temps GC</dt><dd>{scan.gcTimePercent.toFixed(1)} %</dd></div>
+            <div><dt>Pauses</dt><dd>{formatMilliseconds(scan.pauseAvgMs)} moy. · {formatMilliseconds(scan.pauseMaxMs)} max</dd></div>
+            <div><dt>Temps GC</dt><dd>{formatGcPercent(scan.gcTimePercent)}</dd></div>
             <div><dt>Heap</dt><dd>{Math.round(scan.heapUsedMb)} / {Math.round(scan.heapMaxMb || instance.memoryMax)} Mo</dd></div>
             <div><dt>Pauses mesurées</dt><dd>{scan.samples} · {Math.round(scan.elapsedSeconds)} s</dd></div>
           </dl>
@@ -106,7 +107,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
               const best = run.preset === bestPreset;
               return <div key={`${run.preset}-${run.finishedAt}`} className={best ? "gc-history-row best" : "gc-history-row"}>
                 <span>{info.label}{current ? " · actuel" : ""}</span>
-                <small>{Math.round(run.pauseMaxMs)} ms max · {run.gcTimePercent.toFixed(1)} % · {new Date(run.finishedAt).toLocaleDateString()}</small>
+                <small>{formatMilliseconds(run.pauseMaxMs)} max · {formatGcPercent(run.gcTimePercent)} · {new Date(run.finishedAt).toLocaleDateString()}</small>
                 {current || run.samples < 5 || java < info.minimumJava ? null : <Button variant="ghost" className="gc-history-apply" onClick={() => void update({ performanceGc: run.preset, performanceJvm: true })}>Revenir à {info.label}</Button>}
               </div>;
             })}

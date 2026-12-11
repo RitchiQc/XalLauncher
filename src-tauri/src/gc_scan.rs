@@ -196,6 +196,24 @@ pub fn parse_heap(line: &str) -> Option<(f64, f64)> {
     }
 }
 
+fn capacity_regex() -> &'static Regex {
+    static CAPACITY: OnceLock<Regex> = OnceLock::new();
+    CAPACITY.get_or_init(|| {
+        Regex::new(r"Max Capacity: (\d+(?:\.\d+)?)([KMG])")
+            .expect("Expression régulière GC invalide")
+    })
+}
+
+/// Capacité exacte du tas, écrite par ZGC dans `[gc,init] Max Capacity: 10240M`.
+/// Plus fiable que la valeur déduite des pourcentages de cycle.
+pub fn parse_capacity(line: &str) -> Option<f64> {
+    let capture = capacity_regex().captures(line)?;
+    let value = capture.get(1)?.as_str().parse::<f64>().ok()?;
+    let unit = capture.get(2).map(|part| part.as_str()).unwrap_or("M");
+    let megabytes = megabytes(value, unit);
+    (megabytes > 0.0).then_some(megabytes)
+}
+
 fn trailing_milliseconds(text: &str) -> Option<f64> {
     let end = text.rfind("ms")?;
     text[..end]
@@ -278,6 +296,7 @@ struct GcAggregate {
     pause_max_ms: f64,
     heap_used_mb: f64,
     heap_max_mb: f64,
+    heap_capacity_mb: Option<f64>,
     reclaimed_mb: f64,
     history: Vec<GcScanSummary>,
 }
@@ -292,6 +311,7 @@ impl GcAggregate {
             pause_max_ms: 0.0,
             heap_used_mb: 0.0,
             heap_max_mb: 0.0,
+            heap_capacity_mb: None,
             reclaimed_mb: 0.0,
             history,
         }
@@ -377,7 +397,7 @@ impl GcAggregate {
             pause_max_ms: self.pause_max_ms,
             gc_time_percent,
             heap_used_mb: self.heap_used_mb,
-            heap_max_mb: self.heap_max_mb,
+            heap_max_mb: self.heap_capacity_mb.unwrap_or(self.heap_max_mb),
             allocation_mb_per_min: self.allocation_mb_per_min(),
             elapsed_seconds: elapsed,
             confidence: confidence.to_string(),
@@ -448,6 +468,32 @@ fn confidence(elapsed_seconds: u64, samples: u64) -> &'static str {
     }
 }
 
+/// Formate une durée de pause : µs sous la milliseconde (ZGC), ms au-delà.
+fn format_duration(ms: f64) -> String {
+    if !ms.is_finite() || ms <= 0.0 {
+        return "0 ms".to_string();
+    }
+    if ms < 1.0 {
+        format!("{:.0} µs", ms * 1000.0)
+    } else if ms < 10.0 {
+        format!("{ms:.2} ms")
+    } else {
+        format!("{ms:.0} ms")
+    }
+}
+
+/// Formate le temps GC : trois décimales sous 0,1 %, sinon une.
+fn format_percent(percent: f64) -> String {
+    if !percent.is_finite() || percent <= 0.0 {
+        return "0 %".to_string();
+    }
+    if percent < 0.1 {
+        format!("{percent:.3} %")
+    } else {
+        format!("{percent:.1} %")
+    }
+}
+
 pub fn recommend(
     current: GcPreset,
     pause_max_ms: f64,
@@ -480,9 +526,10 @@ pub fn recommend(
         return (
             current,
             vec![
-                format!("Pauses max {pause_max_ms:.0} ms"),
+                format!("Pauses max {}", format_duration(pause_max_ms)),
                 format!(
-                    "Temps GC {gc_time_percent:.1} % : {} reste le meilleur choix",
+                    "Temps GC {} : {} reste le meilleur choix",
+                    format_percent(gc_time_percent),
                     current.label()
                 ),
             ],
@@ -509,7 +556,7 @@ pub fn recommend(
             GcPreset::G1,
             vec![
                 "4 cœurs ou moins : un GC concurrent manquerait de CPU".to_string(),
-                format!("Pauses max {pause_max_ms:.0} ms"),
+                format!("Pauses max {}", format_duration(pause_max_ms)),
             ],
         );
     }
@@ -517,8 +564,11 @@ pub fn recommend(
         return (
             current,
             vec![
-                format!("Pauses max {pause_max_ms:.0} ms"),
-                format!("Temps GC {gc_time_percent:.1} % du temps de jeu"),
+                format!("Pauses max {}", format_duration(pause_max_ms)),
+                format!(
+                    "Temps GC {} du temps de jeu",
+                    format_percent(gc_time_percent)
+                ),
                 format!(
                     "{} reste le GC concurrent le plus adapté ici",
                     current.label()
@@ -534,8 +584,11 @@ pub fn recommend(
     (
         preset,
         vec![
-            format!("Pauses max {pause_max_ms:.0} ms"),
-            format!("Temps GC {gc_time_percent:.1} % du temps de jeu"),
+            format!("Pauses max {}", format_duration(pause_max_ms)),
+            format!(
+                "Temps GC {} du temps de jeu",
+                format_percent(gc_time_percent)
+            ),
             format!("{label} réduit les pauses ; appliqué au prochain lancement"),
         ],
     )
@@ -635,6 +688,8 @@ fn read_new(path: &Path, offset: &mut u64, pending: &mut String, aggregate: &mut
     for line in lines {
         if let Some(sample) = parse_sample(line) {
             aggregate.push(&sample);
+        } else if let Some(capacity) = parse_capacity(line) {
+            aggregate.heap_capacity_mb = Some(capacity);
         } else if let Some((used_mb, max_mb)) = parse_heap(line) {
             aggregate.push_heap(used_mb, max_mb);
         }
@@ -691,8 +746,8 @@ pub fn read_gc_scan(
 #[cfg(test)]
 mod tests {
     use super::{
-        append_jvm_flags, confidence, normalize_history, parse_heap, parse_sample, recommend,
-        GcPreset, GcScanReport, GcScanSummary,
+        append_jvm_flags, confidence, normalize_history, parse_capacity, parse_heap, parse_sample,
+        recommend, GcPreset, GcScanReport, GcScanSummary,
     };
     use chrono::Utc;
 
@@ -805,6 +860,21 @@ mod tests {
     }
 
     #[test]
+    fn reads_zgc_max_capacity() {
+        assert_eq!(
+            parse_capacity("[0.009s][info][gc,init] Max Capacity: 10240M"),
+            Some(10240.0)
+        );
+        assert_eq!(
+            parse_capacity("[4.481s][info][gc,heap     ] GC(0) Y: Max Capacity: 8192M(100%)"),
+            Some(8192.0)
+        );
+        assert!(
+            parse_capacity("[1s][info][gc,phases   ] GC(0) Pause Mark Start 0.015ms").is_none()
+        );
+    }
+
+    #[test]
     fn keeps_current_preset_when_pauses_are_already_short() {
         let (preset, reasons) =
             recommend(GcPreset::G1, 32.0, 2.5, 12, 21, Some(8), 6144, Some(32768));
@@ -858,6 +928,41 @@ mod tests {
             Some(32768),
         );
         assert_eq!(preset, GcPreset::Zgc);
+    }
+
+    #[test]
+    fn formats_sub_millisecond_pauses_in_reasons() {
+        let (preset, reasons) = recommend(
+            GcPreset::G1,
+            310.4,
+            12.4,
+            30,
+            21,
+            Some(8),
+            6144,
+            Some(32768),
+        );
+        assert_eq!(preset, GcPreset::ZgcGenerational);
+        assert!(reasons.iter().any(|reason| reason == "Pauses max 310 ms"));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("Temps GC 12.4 %")));
+
+        let (current, reasons) = recommend(
+            GcPreset::ZgcGenerational,
+            0.061,
+            0.0012,
+            405,
+            25,
+            Some(16),
+            10240,
+            Some(65217),
+        );
+        assert_eq!(current, GcPreset::ZgcGenerational);
+        assert!(reasons.iter().any(|reason| reason == "Pauses max 61 µs"));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("Temps GC 0.001 %")));
     }
 
     #[test]

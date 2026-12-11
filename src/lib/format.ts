@@ -34,6 +34,20 @@ export function formatDuration(seconds: number): string {
   return hours ? `${hours} h ${minutes} min` : `${minutes} min`;
 }
 
+/** Pauses GC : ZGC descend sous la milliseconde, un arrondi entier afficherait « 0 ms ». */
+export function formatMilliseconds(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 ms";
+  if (value < 1) return `${Math.round(value * 1000)} µs`;
+  if (value < 10) return `${value.toFixed(2)} ms`;
+  return `${Math.round(value)} ms`;
+}
+
+/** Temps GC en pourcentage : conserve trois décimales sous 0,1 %. */
+export function formatGcPercent(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 %";
+  return value < 0.1 ? `${value.toFixed(3)} %` : `${value.toFixed(1)} %`;
+}
+
 export function formatDate(value?: string): string {
   if (!value) return "Jamais";
   return new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
