@@ -35,6 +35,17 @@ export const defaultModules: ModuleState = {
   crashDiagnosis: true,
 };
 
+export interface GcScanSummary {
+  preset: GcPreset;
+  samples: number;
+  pauseAvgMs: number;
+  pauseMaxMs: number;
+  gcTimePercent: number;
+  elapsedSeconds: number;
+  confidence: "faible" | "moyenne" | "élevée";
+  finishedAt: string;
+}
+
 export interface GcScanReport {
   instanceId: string;
   preset: GcPreset;
@@ -51,6 +62,9 @@ export interface GcScanReport {
   reasons: string[];
   running: boolean;
   updatedAt: string;
+  startedAt?: string;
+  history?: GcScanSummary[];
+  bestPreset?: GcPreset | null;
 }
 
 export interface CrashCause {

@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(700);
 const EMIT_INTERVAL: Duration = Duration::from_secs(3);
+const HISTORY_LIMIT: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
 pub struct GcSample {
@@ -22,6 +23,29 @@ pub struct GcSample {
     pub reclaimed_mb: f64,
     pub heap_used_mb: Option<f64>,
     pub heap_max_mb: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcScanSummary {
+    pub preset: String,
+    pub samples: u64,
+    pub pause_avg_ms: f64,
+    pub pause_max_ms: f64,
+    pub gc_time_percent: f64,
+    pub elapsed_seconds: u64,
+    pub confidence: String,
+    pub finished_at: DateTime<Utc>,
+}
+
+impl GcScanSummary {
+    fn score(&self) -> f64 {
+        self.pause_max_ms * 0.5 + self.gc_time_percent * 10.0
+    }
+
+    fn comparable(&self) -> bool {
+        self.samples >= 5 && self.confidence != "faible"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +66,12 @@ pub struct GcScanReport {
     pub reasons: Vec<String>,
     pub running: bool,
     pub updated_at: DateTime<Utc>,
+    #[serde(default = "Utc::now")]
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub history: Vec<GcScanSummary>,
+    #[serde(default)]
+    pub best_preset: Option<String>,
 }
 
 pub struct ScanOptions {
@@ -132,6 +162,40 @@ fn heap_sizes(text: &str) -> (f64, Option<f64>, Option<f64>) {
     (0.0, None, None)
 }
 
+fn cycle_heap_regex() -> &'static Regex {
+    static CYCLE: OnceLock<Regex> = OnceLock::new();
+    CYCLE.get_or_init(|| {
+        Regex::new(
+            r"(\d+(?:\.\d+)?)([KMG])\(\d+(?:\.\d+)?%\)->(\d+(?:\.\d+)?)([KMG])\((\d+(?:\.\d+)?)%\)",
+        )
+        .expect("Expression régulière GC invalide")
+    })
+}
+
+/// Heap lu sur les lignes de cycle, qui ne contiennent pas de pause.
+/// Shenandoah et G1 écrivent `12M->8M(256M)`, ZGC écrit `128M(25%)->64M(12%)`.
+pub fn parse_heap(line: &str) -> Option<(f64, f64)> {
+    let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(capture) = cycle_heap_regex().captures(trimmed) {
+        let value = capture.get(3)?.as_str().parse::<f64>().ok()?;
+        let unit = capture.get(4).map(|part| part.as_str()).unwrap_or("M");
+        let percent = capture.get(5)?.as_str().parse::<f64>().ok()?;
+        let used = megabytes(value, unit);
+        if percent <= 0.0 || used <= 0.0 {
+            return None;
+        }
+        return Some((used, used / percent * 100.0));
+    }
+    let (_, used, max) = heap_sizes(trimmed);
+    match (used, max) {
+        (Some(used), Some(max)) if max > 0.0 && used > 0.0 => Some((used, max)),
+        _ => None,
+    }
+}
+
 fn trailing_milliseconds(text: &str) -> Option<f64> {
     let end = text.rfind("ms")?;
     text[..end]
@@ -190,24 +254,37 @@ pub fn parse_sample(line: &str) -> Option<GcSample> {
 
 struct GcAggregate {
     started: Instant,
+    started_at: DateTime<Utc>,
     samples: u64,
     pause_total_ms: f64,
     pause_max_ms: f64,
     heap_used_mb: f64,
     heap_max_mb: f64,
     reclaimed_mb: f64,
+    history: Vec<GcScanSummary>,
 }
 
 impl GcAggregate {
-    fn new() -> Self {
+    fn new(history: Vec<GcScanSummary>) -> Self {
         Self {
             started: Instant::now(),
+            started_at: Utc::now(),
             samples: 0,
             pause_total_ms: 0.0,
             pause_max_ms: 0.0,
             heap_used_mb: 0.0,
             heap_max_mb: 0.0,
             reclaimed_mb: 0.0,
+            history,
+        }
+    }
+
+    fn push_heap(&mut self, used_mb: f64, max_mb: f64) {
+        if used_mb > 0.0 {
+            self.heap_used_mb = used_mb;
+        }
+        if max_mb > 0.0 {
+            self.heap_max_mb = max_mb;
         }
     }
 
@@ -245,7 +322,9 @@ impl GcAggregate {
             0.0
         };
         let confidence = confidence(elapsed, self.samples);
+        let current = GcPreset::from_key(&options.preset);
         let (recommendation, reasons) = recommend(
+            current,
             self.pause_max_ms,
             gc_time_percent,
             self.samples,
@@ -254,9 +333,27 @@ impl GcAggregate {
             options.heap_mb,
             total_memory_mb(),
         );
+        let mut history = self.history.clone();
+        if self.samples > 0 {
+            history.push(GcScanSummary {
+                preset: current.key().to_string(),
+                samples: self.samples,
+                pause_avg_ms,
+                pause_max_ms: self.pause_max_ms,
+                gc_time_percent,
+                elapsed_seconds: elapsed,
+                confidence: confidence.to_string(),
+                finished_at: Utc::now(),
+            });
+        }
+        let history = normalize_history(history);
+        let best_preset = history
+            .iter()
+            .find(|run| run.comparable())
+            .map(|run| run.preset.clone());
         GcScanReport {
             instance_id: options.instance_id.clone(),
-            preset: options.preset.clone(),
+            preset: current.key().to_string(),
             samples: self.samples,
             pause_avg_ms,
             pause_max_ms: self.pause_max_ms,
@@ -270,8 +367,57 @@ impl GcAggregate {
             reasons,
             running,
             updated_at: Utc::now(),
+            started_at: self.started_at,
+            history,
+            best_preset,
         }
     }
+}
+
+/// Garde les runs les plus récents (un par preset et par jour, 12 maximum) et
+/// les classe du meilleur au moins bon pour la comparaison dans l'interface.
+fn normalize_history(runs: Vec<GcScanSummary>) -> Vec<GcScanSummary> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut kept: Vec<GcScanSummary> = Vec::new();
+    for run in runs.into_iter().rev() {
+        let key = format!("{}|{}", run.preset, run.finished_at.date_naive());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        kept.push(run);
+        if kept.len() >= HISTORY_LIMIT {
+            break;
+        }
+    }
+    kept.sort_by(|left, right| left.score().total_cmp(&right.score()));
+    kept
+}
+
+/// Reprend l'historique du dernier rapport écrit et y ajoute la session
+/// précédente elle-même, pour que la première comparaison soit utile même
+/// juste après une mise à jour (anciens rapports sans historique).
+fn load_history(store: &Store, instance_id: &str) -> Vec<GcScanSummary> {
+    let Ok(bytes) = fs::read(report_path(store, instance_id)) else {
+        return Vec::new();
+    };
+    let Ok(report) = serde_json::from_slice::<GcScanReport>(&bytes) else {
+        return Vec::new();
+    };
+    let mut history = report.history;
+    if report.samples >= 5 {
+        history.push(GcScanSummary {
+            preset: report.preset,
+            samples: report.samples,
+            pause_avg_ms: report.pause_avg_ms,
+            pause_max_ms: report.pause_max_ms,
+            gc_time_percent: report.gc_time_percent,
+            elapsed_seconds: report.elapsed_seconds,
+            confidence: report.confidence,
+            finished_at: report.updated_at,
+        });
+    }
+    normalize_history(history)
 }
 
 fn confidence(elapsed_seconds: u64, samples: u64) -> &'static str {
@@ -285,6 +431,7 @@ fn confidence(elapsed_seconds: u64, samples: u64) -> &'static str {
 }
 
 pub fn recommend(
+    current: GcPreset,
     pause_max_ms: f64,
     gc_time_percent: f64,
     samples: u64,
@@ -304,34 +451,60 @@ pub fn recommend(
     }
     if samples < 5 {
         return (
-            GcPreset::G1,
-            vec!["Pas encore assez de collectes pour conclure".to_string()],
+            current,
+            vec![
+                "Pas encore assez de collectes pour conclure".to_string(),
+                format!("{} reste sélectionné", current.label()),
+            ],
         );
     }
     if pause_max_ms <= 50.0 && gc_time_percent <= 5.0 {
         return (
-            GcPreset::G1,
+            current,
             vec![
                 format!("Pauses max {pause_max_ms:.0} ms"),
-                format!("Temps GC {gc_time_percent:.1} % : G1 garde le meilleur débit"),
+                format!(
+                    "Temps GC {gc_time_percent:.1} % : {} reste le meilleur choix",
+                    current.label()
+                ),
             ],
         );
     }
+    let concurrent = matches!(
+        current,
+        GcPreset::Zgc
+            | GcPreset::ZgcGenerational
+            | GcPreset::Shenandoah
+            | GcPreset::ShenandoahGenerational
+    );
     if total_ram_mb.is_some_and(|total| total < u64::from(heap_mb) + 2048) {
         return (
-            GcPreset::G1,
+            current,
             vec![
                 "Marge mémoire insuffisante pour un GC concurrent".to_string(),
                 "Réduisez la RAM allouée ou libérez de la mémoire".to_string(),
             ],
         );
     }
-    if cores.is_some_and(|cores| cores <= 4) {
+    if !concurrent && cores.is_some_and(|cores| cores <= 4) {
         return (
             GcPreset::G1,
             vec![
                 "4 cœurs ou moins : un GC concurrent manquerait de CPU".to_string(),
                 format!("Pauses max {pause_max_ms:.0} ms"),
+            ],
+        );
+    }
+    if concurrent {
+        return (
+            current,
+            vec![
+                format!("Pauses max {pause_max_ms:.0} ms"),
+                format!("Temps GC {gc_time_percent:.1} % du temps de jeu"),
+                format!(
+                    "{} reste le GC concurrent le plus adapté ici",
+                    current.label()
+                ),
             ],
         );
     }
@@ -442,6 +615,8 @@ fn read_new(path: &Path, offset: &mut u64, pending: &mut String, aggregate: &mut
     for line in lines {
         if let Some(sample) = parse_sample(line) {
             aggregate.push(&sample);
+        } else if let Some((used_mb, max_mb)) = parse_heap(line) {
+            aggregate.push_heap(used_mb, max_mb);
         }
     }
     *pending = rest;
@@ -453,8 +628,9 @@ pub(crate) fn start(
     processes: Arc<Mutex<HashMap<String, Arc<Mutex<Child>>>>>,
     options: ScanOptions,
 ) {
+    let history = load_history(&store, &options.instance_id);
     std::thread::spawn(move || {
-        let mut aggregate = GcAggregate::new();
+        let mut aggregate = GcAggregate::new(history);
         let mut offset = 0u64;
         let mut pending = String::new();
         let mut last_emit = Instant::now();
@@ -494,7 +670,30 @@ pub fn read_gc_scan(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_jvm_flags, confidence, parse_sample, recommend, GcPreset};
+    use super::{
+        append_jvm_flags, confidence, normalize_history, parse_heap, parse_sample, recommend,
+        GcPreset, GcScanReport, GcScanSummary,
+    };
+    use chrono::Utc;
+
+    fn summary(
+        preset: &str,
+        pause_max_ms: f64,
+        gc_time_percent: f64,
+        samples: u64,
+        days_ago: i64,
+    ) -> GcScanSummary {
+        GcScanSummary {
+            preset: preset.to_string(),
+            samples,
+            pause_avg_ms: pause_max_ms / 4.0,
+            pause_max_ms,
+            gc_time_percent,
+            elapsed_seconds: 600,
+            confidence: if samples >= 5 { "moyenne" } else { "faible" }.to_string(),
+            finished_at: Utc::now() - chrono::Duration::days(days_ago),
+        }
+    }
 
     #[test]
     fn parses_unified_g1_pause_lines() {
@@ -539,32 +738,165 @@ mod tests {
     }
 
     #[test]
-    fn recommends_g1_when_pauses_stay_small() {
-        let (preset, reasons) = recommend(32.0, 2.5, 12, 21, Some(8), 6144, Some(32768));
+    fn parses_zgc_cycle_heap_percentages() {
+        let (used, max) = parse_heap(
+            "[1.234s][info][gc] GC(0) Garbage Collection (Warmup) 1280M(25%)->640M(12%)",
+        )
+        .expect("heap ZGC reconnu");
+        assert!((used - 640.0).abs() < 0.001);
+        assert!((max - 640.0 / 0.12).abs() < 0.01);
+        assert!(parse_heap("[2s][info][gc,start] GC(0) Pause Mark Start").is_none());
+    }
+
+    #[test]
+    fn parses_shenandoah_and_legacy_cycle_heap_lines() {
+        let (used, max) =
+            parse_heap("[0.5s][info][gc] GC(1) Concurrent cleanup 12M->8M(256M) 1.2ms")
+                .expect("heap Shenandoah reconnu");
+        assert!((used - 8.0).abs() < 0.001);
+        assert!((max - 256.0).abs() < 0.001);
+
+        let (legacy_used, legacy_max) = parse_heap(
+            "2026-12-11T20:00:00.123+0100: 12.345: [Full GC 2048M->512M->1024M, 0.4123456 secs]",
+        )
+        .expect("heap Java 8 reconnu");
+        assert!((legacy_used - 512.0).abs() < 0.001);
+        assert!((legacy_max - 1024.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn keeps_current_preset_when_pauses_are_already_short() {
+        let (preset, reasons) =
+            recommend(GcPreset::G1, 32.0, 2.5, 12, 21, Some(8), 6144, Some(32768));
         assert_eq!(preset, GcPreset::G1);
-        assert!(reasons.iter().any(|reason| reason.contains("débit")));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("reste le meilleur choix")));
+
+        let (concurrent, concurrent_reasons) = recommend(
+            GcPreset::ZgcGenerational,
+            0.4,
+            3.0,
+            30,
+            21,
+            Some(8),
+            6144,
+            Some(32768),
+        );
+        assert_eq!(concurrent, GcPreset::ZgcGenerational);
+        assert!(concurrent_reasons
+            .iter()
+            .any(|reason| reason.contains("reste le meilleur choix")));
+    }
+
+    #[test]
+    fn keeps_concurrent_gc_instead_of_bouncing_back_to_g1() {
+        let (preset, reasons) = recommend(
+            GcPreset::ZgcGenerational,
+            90.0,
+            12.0,
+            30,
+            21,
+            Some(8),
+            6144,
+            Some(32768),
+        );
+        assert_eq!(preset, GcPreset::ZgcGenerational);
+        assert!(reasons.iter().any(|reason| reason.contains("concurrent")));
+    }
+
+    #[test]
+    fn does_not_conclude_before_enough_collections() {
+        let (preset, _) = recommend(
+            GcPreset::Zgc,
+            310.0,
+            12.0,
+            3,
+            21,
+            Some(8),
+            6144,
+            Some(32768),
+        );
+        assert_eq!(preset, GcPreset::Zgc);
+    }
+
+    #[test]
+    fn history_is_capped_deduped_and_sorted() {
+        let mut runs: Vec<GcScanSummary> = (1i64..=20)
+            .map(|days| summary("g1", 200.0 + days as f64, 12.0, 20, days))
+            .collect();
+        runs.push(summary("zgc_generational", 2.0, 3.0, 30, 0));
+        let history = normalize_history(runs);
+        assert_eq!(history.len(), 12);
+        assert_eq!(history[0].preset, "zgc_generational");
+        assert!(history[0].score() <= history[1].score());
+        assert_eq!(history.iter().filter(|run| run.preset == "g1").count(), 11);
+
+        let deduped = normalize_history(vec![
+            summary("g1", 300.0, 12.0, 20, 2),
+            summary("g1", 120.0, 8.0, 20, 2),
+        ]);
+        assert_eq!(deduped.len(), 1);
+        assert!((deduped[0].pause_max_ms - 120.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn reads_legacy_reports_without_history_or_started_at() {
+        let legacy = r#"{"instanceId":"i","preset":"g1","samples":24,"pauseAvgMs":12.5,"pauseMaxMs":320.0,"gcTimePercent":11.2,"heapUsedMb":2048.0,"heapMaxMb":4096.0,"allocationMbPerMin":900.0,"elapsedSeconds":120,"confidence":"moyenne","recommendation":"zgc_generational","reasons":["x"],"running":false,"updatedAt":"2026-01-01T00:00:00Z"}"#;
+        let report: GcScanReport =
+            serde_json::from_str(legacy).expect("rapport hérité toujours lisible");
+        assert_eq!(report.preset, "g1");
+        assert!(report.history.is_empty());
+        assert!(report.best_preset.is_none());
     }
 
     #[test]
     fn recommends_low_pause_gc_when_java_allows_it() {
-        let (preset, reasons) = recommend(310.0, 12.0, 30, 21, Some(8), 6144, Some(32768));
+        let (preset, reasons) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            21,
+            Some(8),
+            6144,
+            Some(32768),
+        );
         assert_eq!(preset, GcPreset::ZgcGenerational);
         assert!(reasons.iter().any(|reason| reason.contains("Pauses")));
 
-        let (legacy, _) = recommend(310.0, 12.0, 30, 17, Some(8), 6144, Some(32768));
+        let (legacy, _) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            17,
+            Some(8),
+            6144,
+            Some(32768),
+        );
         assert_eq!(legacy, GcPreset::Zgc);
     }
 
     #[test]
     fn keeps_g1_without_cpu_or_memory_headroom() {
-        let (low_cores, reasons) = recommend(310.0, 12.0, 30, 21, Some(4), 6144, Some(32768));
+        let (low_cores, reasons) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            21,
+            Some(4),
+            6144,
+            Some(32768),
+        );
         assert_eq!(low_cores, GcPreset::G1);
         assert!(reasons.iter().any(|reason| reason.contains("cœurs")));
 
-        let (low_ram, _) = recommend(310.0, 12.0, 30, 21, Some(8), 6144, Some(7168));
+        let (low_ram, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 21, Some(8), 6144, Some(7168));
         assert_eq!(low_ram, GcPreset::G1);
 
-        let (old_java, _) = recommend(310.0, 12.0, 30, 8, Some(8), 4096, Some(32768));
+        let (old_java, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 8, Some(8), 4096, Some(32768));
         assert_eq!(old_java, GcPreset::G1);
     }
 

@@ -101,7 +101,7 @@ Chaque instance possède un onglet **Modules**. Les réglages sont appliqués au
 - **Performance** (sans mods, désactivé par défaut) :
   - arguments JVM Aikar (G1GC, `Xms = Xmx`, `AlwaysPreTouch`, `PerfDisableSharedMem`…), avec variante Aikar automatique au-delà de 12 Go de heap ;
   - **Garbage Collector par instance** : `G1`, `ZGC`, `ZGC générationnel`, `Shenandoah` et `Shenandoah générationnel`. Chaque preset affiche son Java minimum (`G1` 8+, `ZGC`/`Shenandoah` 15+, `ZGC générationnel` 21+, `Shenandoah générationnel` 25+) ; une option incompatible est bloquée avec sa raison au lieu de retomber silencieusement sur un autre GC ;
-  - **analyse GC en direct** : journal local `logs/xal-gc.log` (`-Xlog:gc` en Java 9+, `PrintGCDetails` en Java 8), mesures des pauses, du temps GC, du heap et du taux d’allocation, puis recommandation de preset après quelques minutes de jeu (appliquée au lancement suivant). Le scan est désactivable et ne s’applique qu’aux instances Java ;
+  - **analyse GC dans tous les modes** : journal local `logs/xal-gc.log` (`-Xlog:gc` en Java 9+, `PrintGCDetails` en Java 8) analysé quel que soit le collecteur choisi (`G1`, `ZGC`, `ZGC générationnel`, `Shenandoah`, `Shenandoah générationnel`). Mesures des pauses, du temps GC, du heap (y compris les lignes de cycle ZGC `128M(25%)->64M(12%)` et `12M->8M(256M)` de Shenandoah) et du taux d’allocation ; la carte indique le preset de la session analysée, **compare les 12 dernières sessions** (pauses max, temps GC, date, meilleure session mise en avant) et permet de revenir à un ancien collecteur en un clic. La recommandation ne force jamais un retour à `G1` quand le preset courant est déjà bon, et le changement s’applique au lancement suivant. Le scan est désactivable et ne s’applique qu’aux instances Java ;
   - presets graphiques dans `options.txt` (distance de rendu/simulation, particules, ombres, nuages, V-Sync, FPS max…), avec sauvegarde puis restauration automatique ;
   - priorité Windows élevée et désactivation d’EcoQoS ;
   - affinité sur les cœurs performance des CPU hybrides, avec `ActiveProcessorCount` aligné.
@@ -289,7 +289,7 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - `src-tauri/src/servers.rs` : protocole Server List Ping.
 - `src-tauri/src/storage.rs` : dossier de données, configuration et migration.
 - `src-tauri/src/modules.rs` : module Performance (presets GC, JVM, `options.txt`, priorité/EcoQoS, affinité P-cores).
-- `src-tauri/src/gc_scan.rs` : analyse du journal GC en direct (`-Xlog:gc` / Java 8), agrégation et recommandation de preset.
+- `src-tauri/src/gc_scan.rs` : analyse du journal GC en direct pour tous les collecteurs (`-Xlog:gc` / Java 8), agrégation pauses/heap, historique comparatif des sessions et recommandation de preset consciente du GC courant.
 - `src-tauri/src/branding.rs` : écriture du resource pack XalLauncher à partir du panorama pré-calculé.
 - `src-tauri/examples/bake_branding.rs` : rendu hors-ligne du panorama (volume 256³, raymarching, poussière, bloom, dithering) vers `src-tauri/assets/branding/`.
 - `src-tauri/src/options.rs` : lecture/écriture sûre d’`options.txt`.
@@ -307,7 +307,7 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - Essential n’a pas d’intégration dédiée ; il reste installable comme un mod Modrinth ordinaire.
 - Les capes personnalisées et les cosmétiques Essential ne sont pas modifiés par XalLauncher.
 - Les images de couverture d’instance (personnalisées ou récupérées depuis Modrinth) restent locales et ne sont pas incluses dans les exports `.mrpack`.
-- Le module Performance n’installe aucun mod : il agit uniquement sur la JVM, `options.txt` et le processus Windows. Les presets ZGC/Shenandoah privilégient les pauses courtes au débit : sur un client très moddé, G1 peut rester plus rapide en FPS moyens. Shenandoah exige un runtime OpenJDK qui l’embarque (Temurin : oui ; Oracle JDK : non). L’analyse GC ne s’applique qu’aux instances Java (pas à Horizon), ne peut pas changer de collecteur en cours de partie et doit donc être appliquée au lancement suivant.
+- Le module Performance n’installe aucun mod : il agit uniquement sur la JVM, `options.txt` et le processus Windows. Les presets ZGC/Shenandoah privilégient les pauses courtes au débit : sur un client très moddé, G1 peut rester plus rapide en FPS moyens. Shenandoah exige un runtime OpenJDK qui l’embarque (Temurin : oui ; Oracle JDK : non). L’analyse GC ne s’applique qu’aux instances Java (pas à Horizon) : elle tourne pour tous les collecteurs, conserve les 12 dernières sessions pour la comparaison, ne peut pas changer de collecteur en cours de partie et n’applique une recommandation qu’après un clic, au lancement suivant.
 - Le choix manuel d’une version Java récente (21 ou 25) n’est pas garanti avec les anciennes versions de Minecraft ou les anciens installateurs Forge ; le mode **Automatique** reste recommandé.
 - Le Branding est un resource pack (menu, splashs, icône, titre) ; l’écran de chargement et l’icône de fenêtre 100 % personnalisés nécessiteraient un mod compagnon, non inclus.
 - Le panorama de branding pèse environ 26 Mo de PNG embarqués (~4 à 5 Mo par face), et chaque instance reçoit sa propre copie du pack. Modifier le panorama impose de relancer `bake_branding` puis de reconstruire l’application.

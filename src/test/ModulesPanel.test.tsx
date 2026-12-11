@@ -88,4 +88,54 @@ describe("ModulesPanel", () => {
     expect(modules.performanceGc).toBe("zgc_generational");
     expect(modules.performanceJvm).toBe(true);
   });
+
+  it("compare les sessions et permet de revenir à un ancien preset", async () => {
+    mocks.readGcScan.mockResolvedValue({
+      instanceId: "instance-1", preset: "zgc_generational", samples: 30, pauseAvgMs: 0.5, pauseMaxMs: 2,
+      gcTimePercent: 3, heapUsedMb: 2048, heapMaxMb: 4096, allocationMbPerMin: 900,
+      elapsedSeconds: 600, confidence: "moyenne", recommendation: "zgc_generational",
+      reasons: ["Pauses max 2 ms"], running: false, updatedAt: "2026-01-02T00:00:00Z",
+      history: [
+        { preset: "zgc_generational", samples: 30, pauseAvgMs: 0.5, pauseMaxMs: 2, gcTimePercent: 3, elapsedSeconds: 600, confidence: "moyenne", finishedAt: "2026-01-02T00:00:00Z" },
+        { preset: "g1", samples: 24, pauseAvgMs: 80, pauseMaxMs: 320, gcTimePercent: 11.2, elapsedSeconds: 600, confidence: "moyenne", finishedAt: "2026-01-01T00:00:00Z" },
+      ],
+      bestPreset: "zgc_generational",
+    });
+    const { onSaved } = renderPanel(makeInstance({
+      javaMajor: 21,
+      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+    }));
+
+    expect(await screen.findByText("Comparaison des sessions")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Appliquer/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Revenir à G1" }));
+
+    await waitFor(() => expect(mocks.updateInstance).toHaveBeenCalled());
+    const modules = mocks.updateInstance.mock.calls[0][1].modules;
+    expect(modules.performanceGc).toBe("g1");
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("ne repropose pas G1 quand le preset courant est déjà le meilleur mesuré", async () => {
+    mocks.readGcScan.mockResolvedValue({
+      instanceId: "instance-1", preset: "zgc", samples: 30, pauseAvgMs: 0.5, pauseMaxMs: 2,
+      gcTimePercent: 3, heapUsedMb: 2048, heapMaxMb: 4096, allocationMbPerMin: 900,
+      elapsedSeconds: 600, confidence: "moyenne", recommendation: "zgc",
+      reasons: ["Pauses max 2 ms", "Temps GC 3.0 % : ZGC reste le meilleur choix"], running: false,
+      updatedAt: "2026-01-02T00:00:00Z",
+      history: [
+        { preset: "zgc", samples: 30, pauseAvgMs: 0.5, pauseMaxMs: 2, gcTimePercent: 3, elapsedSeconds: 600, confidence: "moyenne", finishedAt: "2026-01-02T00:00:00Z" },
+        { preset: "g1", samples: 24, pauseAvgMs: 80, pauseMaxMs: 320, gcTimePercent: 11.2, elapsedSeconds: 600, confidence: "moyenne", finishedAt: "2026-01-01T00:00:00Z" },
+      ],
+      bestPreset: "zgc",
+    });
+    renderPanel(makeInstance({
+      javaMajor: 21,
+      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc" },
+    }));
+
+    expect(await screen.findByText(/Recommandé/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Appliquer/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revenir à ZGC" })).toBeNull();
+  });
 });

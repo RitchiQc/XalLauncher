@@ -61,6 +61,9 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
   const scan = gcScans?.[instance.id] ?? storedScan;
   const recommended = scan ? gcPresetInfo(scan.recommendation) : undefined;
   const canApplyRecommendation = Boolean(recommended && recommended.key !== modules.performanceGc && java >= recommended.minimumJava);
+  const history = scan?.history ?? [];
+  const bestRun = history.find((run) => run.samples >= 5 && run.confidence !== "faible");
+  const bestPreset = scan?.bestPreset ?? bestRun?.preset;
 
   return <section className="content-section">
     <div className="section-toolbar"><div><h3>Modules de l’instance</h3><span className="muted">Appliqués au prochain lancement, aucun mod n’est installé automatiquement.</span></div><Save size={17} /></div>
@@ -86,7 +89,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
         <span className="module-note">options.txt est sauvegardé puis restauré automatiquement quand le module est désactivé. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
 
         {scan && scan.samples > 0 ? <div className={scan.running ? "gc-scan running" : "gc-scan"}>
-          <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{scan.confidence}</small></header>
+          <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{gcPresetInfo(scan.preset).label} · {scan.confidence}</small></header>
           <dl className="gc-metrics">
             <div><dt>Pauses</dt><dd>{Math.round(scan.pauseAvgMs)} ms moy. · {Math.round(scan.pauseMaxMs)} ms max</dd></div>
             <div><dt>Temps GC</dt><dd>{scan.gcTimePercent.toFixed(1)} %</dd></div>
@@ -95,7 +98,20 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
           </dl>
           <p className="module-note">Recommandé : <strong>{recommended?.label}</strong> — {scan.reasons.join(" · ")}</p>
           {canApplyRecommendation && recommended ? <Button variant="secondary" onClick={() => void update({ performanceGc: recommended.key, performanceJvm: true })}>Appliquer {recommended.label}</Button> : null}
-        </div> : <div className="gc-scan"><header><Activity size={15} /><strong>Analyse GC</strong></header><p className="module-note">Lancez le jeu : XalLauncher écrit un journal GC local (<code>xal-gc.log</code>), mesure les pauses et recommandera un preset après quelques minutes.</p></div>}
+          {history.length > 1 ? <div className="gc-history">
+            <span className="muted">Comparaison des sessions</span>
+            {history.map((run) => {
+              const info = gcPresetInfo(run.preset);
+              const current = run.preset === modules.performanceGc;
+              const best = run.preset === bestPreset;
+              return <div key={`${run.preset}-${run.finishedAt}`} className={best ? "gc-history-row best" : "gc-history-row"}>
+                <span>{info.label}{current ? " · actuel" : ""}</span>
+                <small>{Math.round(run.pauseMaxMs)} ms max · {run.gcTimePercent.toFixed(1)} % · {new Date(run.finishedAt).toLocaleDateString()}</small>
+                {current || run.samples < 5 || java < info.minimumJava ? null : <Button variant="ghost" className="gc-history-apply" onClick={() => void update({ performanceGc: run.preset, performanceJvm: true })}>Revenir à {info.label}</Button>}
+              </div>;
+            })}
+          </div> : null}
+        </div> : <div className="gc-scan"><header><Activity size={15} /><strong>Analyse GC</strong></header><p className="module-note">Lancez le jeu : XalLauncher écrit un journal GC local (<code>xal-gc.log</code>) pour tous les collecteurs (G1, ZGC, Shenandoah), mesure les pauses et recommande un preset après quelques minutes. L’historique des sessions permet de comparer un changement de GC.</p></div>}
       </ModuleCard>
 
       <ModuleCard icon={<Sparkles />} title="Branding XalLauncher" description="Panorama nébuleuse HD pré-calculé, splashs, icône de pack et titre de fenêtre XalLauncher." enabled={modules.branding} onToggle={(value) => void update({ branding: value })}>
