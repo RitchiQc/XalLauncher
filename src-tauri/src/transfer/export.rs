@@ -142,6 +142,7 @@ fn is_ignored_file(relative: &str) -> bool {
             | "launcher_profiles.json"
             | "launcher_accounts.json"
             | "launcher_log.txt"
+            | "xal-gc.log"
             | ".xal-branding-version"
             | ".xal-performance-options"
     ) || name.ends_with(".xal-backup")
@@ -380,6 +381,8 @@ mod tests {
         fs::write(game_dir.join("saves/world/level.dat"), b"level").unwrap();
         fs::write(game_dir.join("options.txt"), b"fov:0.5").unwrap();
         fs::write(game_dir.join(".xal-performance-options"), b"x").unwrap();
+        fs::create_dir_all(game_dir.join("logs")).unwrap();
+        fs::write(game_dir.join("logs/xal-gc.log"), b"gc").unwrap();
 
         let destination = directory.path().join("export.mrpack");
         let report = export_sync(
@@ -406,6 +409,7 @@ mod tests {
             .any(|name| name.contains("XalLauncher-Branding")));
         assert!(!names.iter().any(|name| name.contains("saves")));
         assert!(!names.iter().any(|name| name.contains("xal-performance")));
+        assert!(!names.iter().any(|name| name.contains("xal-gc")));
 
         let file = fs::File::open(&destination).unwrap();
         let mut archive = ZipArchive::new(file).unwrap();

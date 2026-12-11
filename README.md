@@ -44,7 +44,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 
 ### Horizon (moteur natif Rust)
 
-- Instance **Horizon** dédiée à **Minecraft Java Edition 26.3**. La source officielle est le dépôt GitLab `horizon-rust/horizon` ; les builds **Nightly** sont téléchargés depuis le miroir officiel `https://dl.playhorizon.dev` (`releases.json` et `catalog.json`), avec cache local et relecture hors-ligne.
+- Instance **Horizon** dédiée à **Minecraft Java Edition 26.3**. La source officielle est le dépôt GitHub `horizon-rust/horizon` ; les builds **Nightly** sont téléchargés depuis le miroir officiel `https://dl.playhorizon.dev` (`releases.json` et `catalog.json`), avec cache local et relecture hors-ligne.
 - Archive Windows vérifiée par **SHA-256** contre `SHA256SUMS`, puis extraction complète (`horizon-client`, `horizon-prepare`, `research-lock.json`, `exporters/`).
 - Préparation des ressources à partir de la copie Minecraft 26.3 possédée par le joueur : client, bibliothèques Maven, assets et `server.jar` téléchargé depuis le manifeste Mojang, avec vérification des empreintes.
 - Le manifeste `26.3.json` est conservé **octet pour octet** (jamais resérialisé), puis son SHA-1 est comparé à `research-lock.json` ; si Mojang republie un fichier non accepté, XalLauncher utilise automatiquement le manifeste épinglé fourni par Horizon.
@@ -99,7 +99,9 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 Chaque instance possède un onglet **Modules**. Les réglages sont appliqués au lancement et ne modifient jamais l’installation d’un modloader.
 
 - **Performance** (sans mods, désactivé par défaut) :
-  - arguments JVM Aikar (G1GC, `Xms = Xmx`, `AlwaysPreTouch`, `PerfDisableSharedMem`…) ;
+  - arguments JVM Aikar (G1GC, `Xms = Xmx`, `AlwaysPreTouch`, `PerfDisableSharedMem`…), avec variante Aikar automatique au-delà de 12 Go de heap ;
+  - **Garbage Collector par instance** : `G1`, `ZGC`, `ZGC générationnel`, `Shenandoah` et `Shenandoah générationnel`. Chaque preset affiche son Java minimum (`G1` 8+, `ZGC`/`Shenandoah` 15+, `ZGC générationnel` 21+, `Shenandoah générationnel` 25+) ; une option incompatible est bloquée avec sa raison au lieu de retomber silencieusement sur un autre GC ;
+  - **analyse GC en direct** : journal local `logs/xal-gc.log` (`-Xlog:gc` en Java 9+, `PrintGCDetails` en Java 8), mesures des pauses, du temps GC, du heap et du taux d’allocation, puis recommandation de preset après quelques minutes de jeu (appliquée au lancement suivant). Le scan est désactivable et ne s’applique qu’aux instances Java ;
   - presets graphiques dans `options.txt` (distance de rendu/simulation, particules, ombres, nuages, V-Sync, FPS max…), avec sauvegarde puis restauration automatique ;
   - priorité Windows élevée et désactivation d’EcoQoS ;
   - affinité sur les cœurs performance des CPU hybrides, avec `ActiveProcessorCount` aligné.
@@ -286,7 +288,8 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - `src-tauri/src/backup.rs` : sauvegardes des mondes.
 - `src-tauri/src/servers.rs` : protocole Server List Ping.
 - `src-tauri/src/storage.rs` : dossier de données, configuration et migration.
-- `src-tauri/src/modules.rs` : module Performance (JVM, `options.txt`, priorité/EcoQoS, affinité P-cores).
+- `src-tauri/src/modules.rs` : module Performance (presets GC, JVM, `options.txt`, priorité/EcoQoS, affinité P-cores).
+- `src-tauri/src/gc_scan.rs` : analyse du journal GC en direct (`-Xlog:gc` / Java 8), agrégation et recommandation de preset.
 - `src-tauri/src/branding.rs` : écriture du resource pack XalLauncher à partir du panorama pré-calculé.
 - `src-tauri/examples/bake_branding.rs` : rendu hors-ligne du panorama (volume 256³, raymarching, poussière, bloom, dithering) vers `src-tauri/assets/branding/`.
 - `src-tauri/src/options.rs` : lecture/écriture sûre d’`options.txt`.
@@ -304,7 +307,7 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - Essential n’a pas d’intégration dédiée ; il reste installable comme un mod Modrinth ordinaire.
 - Les capes personnalisées et les cosmétiques Essential ne sont pas modifiés par XalLauncher.
 - Les images de couverture d’instance (personnalisées ou récupérées depuis Modrinth) restent locales et ne sont pas incluses dans les exports `.mrpack`.
-- Le module Performance n’installe aucun mod : il agit uniquement sur la JVM, `options.txt` et le processus Windows.
+- Le module Performance n’installe aucun mod : il agit uniquement sur la JVM, `options.txt` et le processus Windows. Les presets ZGC/Shenandoah privilégient les pauses courtes au débit : sur un client très moddé, G1 peut rester plus rapide en FPS moyens. Shenandoah exige un runtime OpenJDK qui l’embarque (Temurin : oui ; Oracle JDK : non). L’analyse GC ne s’applique qu’aux instances Java (pas à Horizon), ne peut pas changer de collecteur en cours de partie et doit donc être appliquée au lancement suivant.
 - Le choix manuel d’une version Java récente (21 ou 25) n’est pas garanti avec les anciennes versions de Minecraft ou les anciens installateurs Forge ; le mode **Automatique** reste recommandé.
 - Le Branding est un resource pack (menu, splashs, icône, titre) ; l’écran de chargement et l’icône de fenêtre 100 % personnalisés nécessiteraient un mod compagnon, non inclus.
 - Le panorama de branding pèse environ 26 Mo de PNG embarqués (~4 à 5 Mo par face), et chaque instance reçoit sa propre copie du pack. Modifier le panorama impose de relancer `bake_branding` puis de reconstruire l’application.

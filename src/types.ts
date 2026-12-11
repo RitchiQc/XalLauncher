@@ -5,6 +5,8 @@ export type Theme = "dark" | "light" | "space";
 export type SearchIndex = "relevance" | "downloads" | "follows" | "newest" | "updated";
 export type ContentProvider = "modrinth" | "horizon" | "curseforge";
 
+export type GcPreset = "g1" | "zgc" | "zgc_generational" | "shenandoah" | "shenandoah_generational";
+
 export interface ModuleState {
   performance: boolean;
   performanceJvm: boolean;
@@ -12,6 +14,8 @@ export interface ModuleState {
   performancePriority: boolean;
   performanceEcoqos: boolean;
   performanceAffinity: boolean;
+  performanceGc: GcPreset;
+  performanceGcScan: boolean;
   autoBackup: boolean;
   branding: boolean;
   crashDiagnosis: boolean;
@@ -24,10 +28,30 @@ export const defaultModules: ModuleState = {
   performancePriority: false,
   performanceEcoqos: false,
   performanceAffinity: false,
+  performanceGc: "g1",
+  performanceGcScan: true,
   autoBackup: false,
   branding: true,
   crashDiagnosis: true,
 };
+
+export interface GcScanReport {
+  instanceId: string;
+  preset: GcPreset;
+  samples: number;
+  pauseAvgMs: number;
+  pauseMaxMs: number;
+  gcTimePercent: number;
+  heapUsedMb: number;
+  heapMaxMb: number;
+  allocationMbPerMin?: number | null;
+  elapsedSeconds: number;
+  confidence: "faible" | "moyenne" | "élevée";
+  recommendation: GcPreset;
+  reasons: string[];
+  running: boolean;
+  updatedAt: string;
+}
 
 export interface CrashCause {
   id: string;

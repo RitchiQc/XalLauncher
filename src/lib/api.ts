@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -29,6 +29,7 @@ export const api = {
   stop: (id: string) => invoke<void>("stop_game", { id }),
   running: () => invoke<string[]>("running_games"),
   log: (id: string) => invoke<string>("read_instance_log", { id }),
+  readGcScan: (instanceId: string) => invoke<GcScanReport | null>("read_gc_scan", { instanceId }),
   search: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_modrinth", { query, projectType, versionId, loader, offset, index, filters }),
   searchCurseforge: (query: string, projectType: string, versionId?: string, loader?: Loader, offset = 0, index: SearchIndex = "relevance", filters?: SearchFilters) => invoke<ProjectHit[]>("search_curseforge", { query, projectType, versionId, loader, offset, index, filters }),
   searchCurseforgeBySlug: (slug: string, projectType: string) => invoke<ProjectHit[]>("search_curseforge_by_slug", { slug, projectType }),

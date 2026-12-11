@@ -1,32 +1,189 @@
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::models::{Instance, ModuleState};
 use crate::options;
 use crate::store::Store;
 use std::fs;
 use std::path::Path;
 
-const PERFORMANCE_FLAGS: &[&str] = &[
-    "-XX:+UseG1GC",
+const LARGE_HEAP_MB: u32 = 12_288;
+
+const COMMON_FLAGS: &[&str] = &[
     "-XX:+ParallelRefProcEnabled",
-    "-XX:MaxGCPauseMillis=200",
-    "-XX:+UnlockExperimentalVMOptions",
     "-XX:+DisableExplicitGC",
     "-XX:+AlwaysPreTouch",
-    "-XX:G1NewSizePercent=30",
-    "-XX:G1MaxNewSizePercent=40",
-    "-XX:G1HeapRegionSize=8M",
-    "-XX:G1ReservePercent=20",
+    "-XX:+PerfDisableSharedMem",
+];
+
+const G1_STATIC_FLAGS: &[&str] = &[
+    "-XX:+UseG1GC",
+    "-XX:+UnlockExperimentalVMOptions",
+    "-XX:MaxGCPauseMillis=200",
     "-XX:G1HeapWastePercent=5",
     "-XX:G1MixedGCCountTarget=4",
-    "-XX:InitiatingHeapOccupancyPercent=15",
     "-XX:G1MixedGCLiveThresholdPercent=90",
     "-XX:G1RSetUpdatingPauseTimePercent=5",
     "-XX:SurvivorRatio=32",
-    "-XX:+PerfDisableSharedMem",
     "-XX:MaxTenuringThreshold=1",
     "-Dusing.aikars.flags=https://mcflags.emc.gs",
     "-Daikars.new.flags=true",
 ];
+
+const GC_SELECTORS: &[&str] = &[
+    "-XX:+UseG1GC",
+    "-XX:+UseZGC",
+    "-XX:+UseShenandoahGC",
+    "-XX:+UseParallelGC",
+    "-XX:+UseSerialGC",
+    "-XX:+UseConcMarkSweepGC",
+    "-XX:+UseEpsilonGC",
+];
+
+const MANAGED_FLAGS: &[&str] = COMMON_FLAGS;
+
+const MANAGED_PREFIXES: &[&str] = &[
+    "-XX:G1",
+    "-XX:Shenandoah",
+    "-XX:MaxGCPauseMillis",
+    "-XX:InitiatingHeapOccupancyPercent",
+    "-XX:SurvivorRatio",
+    "-XX:MaxTenuringThreshold",
+    "-XX:+ZGenerational",
+    "-XX:-ZGenerational",
+    "-Dusing.aikars.flags=",
+    "-Daikars.new.flags=",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcPreset {
+    G1,
+    Zgc,
+    ZgcGenerational,
+    Shenandoah,
+    ShenandoahGenerational,
+}
+
+impl GcPreset {
+    pub fn from_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "zgc" => Self::Zgc,
+            "zgc_generational" | "zgc-generational" => Self::ZgcGenerational,
+            "shenandoah" => Self::Shenandoah,
+            "shenandoah_generational" | "shenandoah-generational" => Self::ShenandoahGenerational,
+            _ => Self::G1,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::G1 => "g1",
+            Self::Zgc => "zgc",
+            Self::ZgcGenerational => "zgc_generational",
+            Self::Shenandoah => "shenandoah",
+            Self::ShenandoahGenerational => "shenandoah_generational",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::G1 => "G1",
+            Self::Zgc => "ZGC",
+            Self::ZgcGenerational => "ZGC générationnel",
+            Self::Shenandoah => "Shenandoah",
+            Self::ShenandoahGenerational => "Shenandoah générationnel",
+        }
+    }
+
+    pub fn minimum_java(self) -> u64 {
+        match self {
+            Self::G1 => 8,
+            Self::Zgc | Self::Shenandoah => 15,
+            Self::ZgcGenerational => 21,
+            Self::ShenandoahGenerational => 25,
+        }
+    }
+
+    pub fn supported_by(self, java_major: u64) -> bool {
+        java_major >= self.minimum_java()
+    }
+
+    pub fn ensure_supported(self, java_major: u64) -> Result<()> {
+        if self.supported_by(java_major) {
+            return Ok(());
+        }
+        Err(AppError::new(format!(
+            "{} nécessite Java {} ou supérieur (Java {} sélectionné). Choisissez un autre Garbage Collector ou une version de Java plus récente.",
+            self.label(),
+            self.minimum_java(),
+            java_major
+        )))
+    }
+}
+
+fn xmx_mb(jvm: &[String]) -> Option<u32> {
+    let value = jvm
+        .iter()
+        .find_map(|argument| argument.strip_prefix("-Xmx"))?;
+    let value = value.trim();
+    let (number, suffix) = value.split_at(value.len().saturating_sub(1));
+    if matches!(suffix.to_ascii_lowercase().as_str(), "k" | "m" | "g") {
+        let number: f64 = number.parse().ok()?;
+        let megabytes = match suffix.to_ascii_lowercase().as_str() {
+            "g" => number * 1024.0,
+            "k" => number / 1024.0,
+            _ => number,
+        };
+        return Some(megabytes.round() as u32);
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .map(|bytes| (bytes / 1_048_576.0).round() as u32)
+}
+
+fn is_managed(argument: &str) -> bool {
+    GC_SELECTORS.contains(&argument)
+        || MANAGED_FLAGS.contains(&argument)
+        || MANAGED_PREFIXES
+            .iter()
+            .any(|prefix| argument.starts_with(prefix))
+}
+
+fn preset_flags(preset: GcPreset, java_major: u64, xmx_mb: Option<u32>) -> Vec<String> {
+    let mut flags: Vec<String> = Vec::new();
+    match preset {
+        GcPreset::G1 => {
+            flags.extend(G1_STATIC_FLAGS.iter().map(|flag| (*flag).to_string()));
+            let large = xmx_mb.is_some_and(|megabytes| megabytes > LARGE_HEAP_MB);
+            let (new_min, new_max, region, reserve, occupancy) = if large {
+                (40, 50, "16M", 15, 20)
+            } else {
+                (30, 40, "8M", 20, 15)
+            };
+            flags.push(format!("-XX:G1NewSizePercent={new_min}"));
+            flags.push(format!("-XX:G1MaxNewSizePercent={new_max}"));
+            flags.push(format!("-XX:G1HeapRegionSize={region}"));
+            flags.push(format!("-XX:G1ReservePercent={reserve}"));
+            flags.push(format!("-XX:InitiatingHeapOccupancyPercent={occupancy}"));
+        }
+        GcPreset::Zgc => flags.push("-XX:+UseZGC".into()),
+        GcPreset::ZgcGenerational => {
+            flags.push("-XX:+UseZGC".into());
+            if java_major < 23 {
+                flags.push("-XX:+UnlockExperimentalVMOptions".into());
+                flags.push("-XX:+ZGenerational".into());
+            }
+        }
+        GcPreset::Shenandoah => {
+            flags.push("-XX:+UseShenandoahGC".into());
+            flags.push("-XX:ShenandoahGCHeuristics=adaptive".into());
+        }
+        GcPreset::ShenandoahGenerational => {
+            flags.push("-XX:+UseShenandoahGC".into());
+            flags.push("-XX:ShenandoahGCMode=generational".into());
+        }
+    }
+    flags
+}
 
 const PERFORMANCE_OPTIONS: &[(&str, &str)] = &[
     ("renderDistance", "8"),
@@ -44,10 +201,18 @@ const PERFORMANCE_OPTIONS: &[(&str, &str)] = &[
     ("syncChunkWrites", "false"),
 ];
 
-pub fn apply_performance_jvm(jvm: &mut Vec<String>, cores: Option<usize>) {
-    for flag in PERFORMANCE_FLAGS {
-        if !jvm.iter().any(|argument| argument == flag) {
-            jvm.push((*flag).to_string());
+pub fn apply_performance_jvm(
+    jvm: &mut Vec<String>,
+    cores: Option<usize>,
+    preset: GcPreset,
+    java_major: u64,
+) {
+    jvm.retain(|argument| !is_managed(argument));
+    let mut flags = preset_flags(preset, java_major, xmx_mb(jvm));
+    flags.extend(COMMON_FLAGS.iter().map(|flag| (*flag).to_string()));
+    for flag in flags {
+        if !jvm.iter().any(|argument| argument == &flag) {
+            jvm.push(flag);
         }
     }
     let xmx = jvm
@@ -273,36 +438,136 @@ mod windows_tuning {
 
 #[cfg(test)]
 mod tests {
-    use super::apply_performance_jvm;
+    use super::{apply_performance_jvm, GcPreset};
+
+    fn base_jvm(memory: &str) -> Vec<String> {
+        vec!["-Xms512M".to_string(), format!("-Xmx{memory}")]
+    }
+
+    fn has(jvm: &[String], flag: &str) -> bool {
+        jvm.iter().any(|argument| argument == flag)
+    }
+
+    fn count(jvm: &[String], flag: &str) -> usize {
+        jvm.iter()
+            .filter(|argument| argument.as_str() == flag)
+            .count()
+    }
 
     #[test]
     fn adds_aikar_flags_and_aligns_memory() {
-        let mut jvm = vec!["-Xms512M".to_string(), "-Xmx4096M".to_string()];
-        apply_performance_jvm(&mut jvm, Some(8));
-        assert!(jvm.iter().any(|argument| argument == "-XX:+UseG1GC"));
-        assert!(jvm.iter().any(|argument| argument == "-Xms4096M"));
-        assert!(jvm
-            .iter()
-            .any(|argument| argument == "-XX:ActiveProcessorCount=8"));
-        assert_eq!(
-            jvm.iter()
-                .filter(|argument| argument.as_str() == "-XX:+UseG1GC")
-                .count(),
-            1
-        );
+        let mut jvm = base_jvm("4096M");
+        apply_performance_jvm(&mut jvm, Some(8), GcPreset::G1, 21);
+        assert!(has(&jvm, "-XX:+UseG1GC"));
+        assert!(has(&jvm, "-XX:G1NewSizePercent=30"));
+        assert!(has(&jvm, "-XX:G1HeapRegionSize=8M"));
+        assert!(has(&jvm, "-Xms4096M"));
+        assert!(has(&jvm, "-XX:ActiveProcessorCount=8"));
+        assert_eq!(count(&jvm, "-XX:+UseG1GC"), 1);
 
-        apply_performance_jvm(&mut jvm, Some(8));
-        assert_eq!(
-            jvm.iter()
-                .filter(|argument| argument.as_str() == "-XX:+UseG1GC")
-                .count(),
-            1
+        apply_performance_jvm(&mut jvm, Some(8), GcPreset::G1, 21);
+        assert_eq!(count(&jvm, "-XX:+UseG1GC"), 1);
+        assert_eq!(count(&jvm, "-XX:ActiveProcessorCount=8"), 1);
+    }
+
+    #[test]
+    fn adapts_aikar_flags_above_twelve_gigabytes() {
+        let mut jvm = base_jvm("16384M");
+        apply_performance_jvm(&mut jvm, None, GcPreset::G1, 21);
+        assert!(has(&jvm, "-XX:G1NewSizePercent=40"));
+        assert!(has(&jvm, "-XX:G1MaxNewSizePercent=50"));
+        assert!(has(&jvm, "-XX:G1HeapRegionSize=16M"));
+        assert!(has(&jvm, "-XX:G1ReservePercent=15"));
+        assert!(has(&jvm, "-XX:InitiatingHeapOccupancyPercent=20"));
+    }
+
+    #[test]
+    fn applies_generational_zgc_only_before_java_23() {
+        let mut jvm = base_jvm("4096M");
+        apply_performance_jvm(&mut jvm, None, GcPreset::ZgcGenerational, 21);
+        assert!(has(&jvm, "-XX:+UseZGC"));
+        assert!(has(&jvm, "-XX:+ZGenerational"));
+        assert!(!jvm.iter().any(|argument| argument.starts_with("-XX:G1")));
+
+        let mut modern = base_jvm("4096M");
+        apply_performance_jvm(&mut modern, None, GcPreset::ZgcGenerational, 25);
+        assert!(has(&modern, "-XX:+UseZGC"));
+        assert!(!has(&modern, "-XX:+ZGenerational"));
+    }
+
+    #[test]
+    fn applies_shenandoah_presets() {
+        let mut classic = base_jvm("4096M");
+        apply_performance_jvm(&mut classic, None, GcPreset::Shenandoah, 17);
+        assert!(has(&classic, "-XX:+UseShenandoahGC"));
+        assert!(has(&classic, "-XX:ShenandoahGCHeuristics=adaptive"));
+        assert!(!classic
+            .iter()
+            .any(|argument| argument.starts_with("-XX:G1")));
+
+        let mut generational = base_jvm("4096M");
+        apply_performance_jvm(
+            &mut generational,
+            None,
+            GcPreset::ShenandoahGenerational,
+            25,
         );
+        assert!(has(&generational, "-XX:+UseShenandoahGC"));
+        assert!(has(&generational, "-XX:ShenandoahGCMode=generational"));
+        assert!(!generational
+            .iter()
+            .any(|argument| argument.starts_with("-XX:ShenandoahGCHeuristics")));
+    }
+
+    #[test]
+    fn replaces_managed_gc_flags_from_custom_arguments() {
+        let mut jvm = vec![
+            "-Xms4G".to_string(),
+            "-Xmx4G".to_string(),
+            "-XX:+UseG1GC".to_string(),
+            "-XX:+UseSerialGC".to_string(),
+            "-XX:G1NewSizePercent=30".to_string(),
+            "-XX:MaxGCPauseMillis=150".to_string(),
+            "-Dfile.encoding=UTF-8".to_string(),
+        ];
+        apply_performance_jvm(&mut jvm, None, GcPreset::Zgc, 21);
+        assert!(has(&jvm, "-XX:+UseZGC"));
+        assert!(!has(&jvm, "-XX:+UseG1GC"));
+        assert!(!has(&jvm, "-XX:+UseSerialGC"));
+        assert!(!jvm.iter().any(|argument| argument.starts_with("-XX:G1")));
+        assert!(!jvm
+            .iter()
+            .any(|argument| argument.starts_with("-XX:MaxGCPauseMillis")));
+        assert!(has(&jvm, "-Dfile.encoding=UTF-8"));
+        assert!(has(&jvm, "-Xms4G"));
+    }
+
+    #[test]
+    fn blocks_presets_before_their_minimum_java() {
+        assert!(GcPreset::G1.ensure_supported(8).is_ok());
+        assert!(GcPreset::Zgc.ensure_supported(11).is_err());
+        assert!(GcPreset::Zgc.ensure_supported(15).is_ok());
+        assert!(GcPreset::ZgcGenerational.ensure_supported(17).is_err());
+        assert!(GcPreset::ZgcGenerational.ensure_supported(21).is_ok());
+        assert!(GcPreset::Shenandoah.ensure_supported(11).is_err());
+        assert!(GcPreset::Shenandoah.ensure_supported(17).is_ok());
+        assert!(GcPreset::ShenandoahGenerational
+            .ensure_supported(21)
+            .is_err());
+        assert!(GcPreset::ShenandoahGenerational
+            .ensure_supported(25)
+            .is_ok());
+    }
+
+    #[test]
+    fn unknown_keys_fall_back_to_g1() {
+        assert_eq!(GcPreset::from_key(""), GcPreset::G1);
+        assert_eq!(GcPreset::from_key("parallel"), GcPreset::G1);
+        assert_eq!(GcPreset::from_key("ZGC"), GcPreset::Zgc);
         assert_eq!(
-            jvm.iter()
-                .filter(|argument| argument.as_str() == "-XX:ActiveProcessorCount=8")
-                .count(),
-            1
+            GcPreset::from_key("shenandoah-generational"),
+            GcPreset::ShenandoahGenerational
         );
+        assert_eq!(GcPreset::ZgcGenerational.key(), "zgc_generational");
     }
 }

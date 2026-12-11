@@ -677,8 +677,21 @@ pub async fn launch_instance(
         None
     };
     if instance.modules.performance && instance.modules.performance_jvm {
-        crate::modules::apply_performance_jvm(&mut jvm, performance_cores);
+        let preset = crate::modules::GcPreset::from_key(&instance.modules.performance_gc);
+        preset.ensure_supported(java_major)?;
+        crate::modules::apply_performance_jvm(&mut jvm, performance_cores, preset, java_major);
     }
+    let gc_log = if instance.modules.performance && instance.modules.performance_gc_scan {
+        let path = game_dir.join("logs").join("xal-gc.log");
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(&path);
+        crate::gc_scan::append_jvm_flags(&mut jvm, java_major, &path);
+        Some(path)
+    } else {
+        None
+    };
     ignore_game_jar(&mut jvm, &game_jar_name);
     if !jvm
         .iter()
@@ -796,6 +809,21 @@ pub async fn launch_instance(
     )?));
     forward_logs(stdout, app.clone(), id.clone(), log_file.clone(), "stdout");
     forward_logs(stderr, app.clone(), id.clone(), log_file.clone(), "stderr");
+    if let Some(log_path) = gc_log {
+        crate::gc_scan::start(
+            app.clone(),
+            state.store.clone(),
+            state.processes.clone(),
+            crate::gc_scan::ScanOptions {
+                instance_id: id.clone(),
+                log_path,
+                java_major,
+                cores: performance_cores,
+                heap_mb: instance.memory_max,
+                preset: instance.modules.performance_gc.clone(),
+            },
+        );
+    }
     monitor_process(
         child,
         app.clone(),

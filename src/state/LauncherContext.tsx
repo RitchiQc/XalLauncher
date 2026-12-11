@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "@/lib/api";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
-import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, Instance, ProgressEvent, ServerEntry } from "@/types";
+import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, GcScanReport, Instance, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
@@ -26,6 +26,7 @@ type LauncherContextValue = {
   logs: GameLog[];
   toasts: Toast[];
   crashReports: Record<string, CrashReport>;
+  gcScans: Record<string, GcScanReport>;
   availableUpdate?: UpdateInfo;
   updatePrompt: boolean;
   updatePhase: "idle" | "downloading" | "installing";
@@ -67,6 +68,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [logs, setLogs] = useState<GameLog[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [crashReports, setCrashReports] = useState<Record<string, CrashReport>>({});
+  const [gcScans, setGcScans] = useState<Record<string, GcScanReport>>({});
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
   const [updatePrompt, setUpdatePrompt] = useState(false);
   const [updatePhase, setUpdatePhase] = useState<"idle" | "downloading" | "installing">("idle");
@@ -195,6 +197,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
       }),
       listen<DeviceCodeEvent>("auth-device-code", (event) => setDeviceCode(event.payload)),
       listen<GameLog>("game-log", (event) => setLogs((items) => [...items.slice(-1499), event.payload])),
+      listen<GcScanReport>("gc-scan", (event) => setGcScans((items) => ({ ...items, [event.payload.instanceId]: event.payload }))),
       listen<{ instanceId: string; code?: number | null }>("game-exit", (event) => {
         setRunning((items) => { const next = new Set(items); next.delete(event.payload.instanceId); return next; });
         void refreshInstances();
@@ -258,12 +261,12 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     ready, settings, accounts, instances, servers,
     activeAccount: accounts.find((account) => account.id === activeAccountId),
     activeInstance: instances.find((instance) => instance.id === activeInstanceId),
-    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, diagnoseCrash,
+    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash,
     setActiveAccountId, setActiveInstanceId, setSettings, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame,
     perform, notify, dismissToast, clearDeviceCode: () => setDeviceCode(undefined),
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus,
     checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate,
-  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, diagnoseCrash,
+  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash,
     setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast,
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus, checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate]);
 

@@ -17,6 +17,10 @@ pub struct ModuleState {
     pub performance_ecoqos: bool,
     #[serde(default)]
     pub performance_affinity: bool,
+    #[serde(default = "default_gc")]
+    pub performance_gc: String,
+    #[serde(default = "default_true")]
+    pub performance_gc_scan: bool,
     #[serde(default)]
     pub auto_backup: bool,
     #[serde(default = "default_true")]
@@ -29,6 +33,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_gc() -> String {
+    "g1".into()
+}
+
 impl Default for ModuleState {
     fn default() -> Self {
         Self {
@@ -38,6 +46,8 @@ impl Default for ModuleState {
             performance_priority: false,
             performance_ecoqos: false,
             performance_affinity: false,
+            performance_gc: default_gc(),
+            performance_gc_scan: true,
             auto_backup: false,
             branding: true,
             crash_diagnosis: true,

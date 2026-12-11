@@ -1,13 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Gauge, Save, ShieldAlert, Sparkles } from "lucide-react";
-import { Toggle } from "@/components/UI";
+import { Activity, Gauge, Save, ShieldAlert, Sparkles } from "lucide-react";
+import { Button, Toggle } from "@/components/UI";
 import { api } from "@/lib/api";
+import { effectiveJava, gcPresetInfo, gcPresets } from "@/lib/java";
 import { useLauncher } from "@/state/LauncherContext";
 import { defaultModules } from "@/types";
-import type { Instance, InstanceInput, ModuleState } from "@/types";
+import type { GcScanReport, Instance, InstanceInput, ModuleState } from "@/types";
 
 const performanceOptions: { key: keyof ModuleState; label: string }[] = [
-  { key: "performanceJvm", label: "Arguments JVM optimisés (Aikar)" },
+  { key: "performanceJvm", label: "Arguments JVM optimisés (GC + Aikar)" },
   { key: "performanceOptions", label: "Presets graphiques dans options.txt" },
   { key: "performancePriority", label: "Priorité Windows élevée" },
   { key: "performanceEcoqos", label: "Désactiver EcoQoS / throttling" },
@@ -35,10 +36,18 @@ function ModuleCard({ icon, title, description, enabled, onToggle, children }: {
 }
 
 export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSaved: () => void }) {
-  const { perform } = useLauncher();
+  const { perform, gcScans } = useLauncher();
   const [modules, setModules] = useState<ModuleState>(instance.modules ?? defaultModules);
+  const [storedScan, setStoredScan] = useState<GcScanReport | null>(null);
 
   useEffect(() => { setModules(instance.modules ?? defaultModules); }, [instance.modules]);
+  useEffect(() => {
+    let active = true;
+    void api.readGcScan(instance.id)
+      .then((scan) => { if (active) setStoredScan(scan); })
+      .catch(() => { if (active) setStoredScan(null); });
+    return () => { active = false; };
+  }, [instance.id]);
 
   async function update(patch: Partial<ModuleState>) {
     const previous = modules;
@@ -48,14 +57,45 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
     if (result) onSaved(); else setModules(previous);
   }
 
+  const java = effectiveJava(instance);
+  const scan = gcScans?.[instance.id] ?? storedScan;
+  const recommended = scan ? gcPresetInfo(scan.recommendation) : undefined;
+  const canApplyRecommendation = Boolean(recommended && recommended.key !== modules.performanceGc && java >= recommended.minimumJava);
+
   return <section className="content-section">
     <div className="section-toolbar"><div><h3>Modules de l’instance</h3><span className="muted">Appliqués au prochain lancement, aucun mod n’est installé automatiquement.</span></div><Save size={17} /></div>
     <div className="modules-grid">
       <ModuleCard icon={<Gauge />} title="Performance" description="Optimise Java et les réglages du jeu sans modifier les fichiers du modloader." enabled={modules.performance} onToggle={(value) => void update(value ? { performance: true, performanceJvm: true, performanceOptions: true } : { performance: false })}>
         <div className={modules.performance ? "module-options" : "module-options off"}>
+          <div className="gc-options">
+            {gcPresets.map((preset) => {
+              const blocked = java < preset.minimumJava;
+              return <Toggle
+                key={preset.key}
+                checked={modules.performanceGc === preset.key}
+                onChange={() => { if (!blocked) void update({ performanceGc: preset.key }); }}
+                label={preset.label}
+                disabled={blocked}
+                hint={blocked ? `Java ${preset.minimumJava}+ requis` : preset.hint}
+              />;
+            })}
+          </div>
           {performanceOptions.map((option) => <Toggle key={option.key} checked={Boolean(modules[option.key])} onChange={(value) => void update({ [option.key]: value })} label={option.label} />)}
+          <Toggle checked={modules.performanceGcScan} onChange={(value) => void update({ performanceGcScan: value })} label="Analyse GC en direct (journal JVM)" />
         </div>
-        <span className="module-note">options.txt est sauvegardé puis restauré automatiquement quand le module est désactivé.</span>
+        <span className="module-note">options.txt est sauvegardé puis restauré automatiquement quand le module est désactivé. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
+
+        {scan && scan.samples > 0 ? <div className={scan.running ? "gc-scan running" : "gc-scan"}>
+          <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{scan.confidence}</small></header>
+          <dl className="gc-metrics">
+            <div><dt>Pauses</dt><dd>{Math.round(scan.pauseAvgMs)} ms moy. · {Math.round(scan.pauseMaxMs)} ms max</dd></div>
+            <div><dt>Temps GC</dt><dd>{scan.gcTimePercent.toFixed(1)} %</dd></div>
+            <div><dt>Heap</dt><dd>{Math.round(scan.heapUsedMb)} / {Math.round(scan.heapMaxMb || instance.memoryMax)} Mo</dd></div>
+            <div><dt>Collectes</dt><dd>{scan.samples} · {Math.round(scan.elapsedSeconds)} s</dd></div>
+          </dl>
+          <p className="module-note">Recommandé : <strong>{recommended?.label}</strong> — {scan.reasons.join(" · ")}</p>
+          {canApplyRecommendation && recommended ? <Button variant="secondary" onClick={() => void update({ performanceGc: recommended.key, performanceJvm: true })}>Appliquer {recommended.label}</Button> : null}
+        </div> : <div className="gc-scan"><header><Activity size={15} /><strong>Analyse GC</strong></header><p className="module-note">Lancez le jeu : XalLauncher écrit un journal GC local (<code>xal-gc.log</code>), mesure les pauses et recommandera un preset après quelques minutes.</p></div>}
       </ModuleCard>
 
       <ModuleCard icon={<Sparkles />} title="Branding XalLauncher" description="Panorama nébuleuse HD pré-calculé, splashs, icône de pack et titre de fenêtre XalLauncher." enabled={modules.branding} onToggle={(value) => void update({ branding: value })}>

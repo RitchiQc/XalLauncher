@@ -38,8 +38,8 @@ export function ProgressBar({ value, label }: { value: number; label?: string })
   return <div className="progress-wrap">{label ? <div className="progress-label">{label}<span>{Math.round(value)}%</span></div> : null}<div className="progress-track"><div style={{ width: `${percent}%` }} /></div></div>;
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
-  return <label className="toggle-row"><span>{label}</span><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} /><span className="toggle" aria-hidden="true"><span /></span></label>;
+export function Toggle({ checked, onChange, label, disabled = false, hint }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean; hint?: string }) {
+  return <label className={disabled ? "toggle-row disabled" : "toggle-row"}><span>{label}{hint ? <small className="toggle-hint">{hint}</small> : null}</span><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span className="toggle" aria-hidden="true"><span /></span></label>;
 }
 
 export function Toasts() {

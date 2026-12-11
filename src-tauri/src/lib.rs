@@ -7,6 +7,7 @@ mod content_meta;
 mod crash;
 mod download;
 mod error;
+mod gc_scan;
 mod horizon;
 mod horizon_servers;
 mod http;
@@ -99,6 +100,7 @@ pub fn run() {
             launch::stop_game,
             launch::running_games,
             launch::read_instance_log,
+            gc_scan::read_gc_scan,
             providers::modrinth::search_modrinth,
             providers::modrinth::list_modrinth_versions,
             providers::modrinth::install_modrinth_project,

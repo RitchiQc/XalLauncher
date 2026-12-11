@@ -72,6 +72,10 @@ fn validate(input: &InstanceInput) -> Result<()> {
                 "Version de Java invalide : choisissez Java 8, 11, 17, 21 ou 25",
             ));
         }
+        if input.modules.performance && input.modules.performance_jvm {
+            crate::modules::GcPreset::from_key(&input.modules.performance_gc)
+                .ensure_supported(u64::from(major))?;
+        }
     }
     Ok(())
 }
@@ -396,6 +400,25 @@ mod tests {
         assert!(super::validate(&horizon).is_err());
         horizon.version_id = "26.3".into();
         assert!(super::validate(&horizon).is_ok());
+    }
+
+    #[test]
+    fn rejects_gc_presets_above_the_selected_java() {
+        let mut input = input(Some(8));
+        input.modules.performance = true;
+        input.modules.performance_jvm = true;
+        input.modules.performance_gc = "zgc".into();
+        assert!(super::validate(&input).is_err());
+
+        input.modules.performance_gc = "g1".into();
+        assert!(super::validate(&input).is_ok());
+
+        input.java_major = Some(21);
+        input.modules.performance_gc = "zgc_generational".into();
+        assert!(super::validate(&input).is_ok());
+
+        input.modules.performance_gc = "shenandoah_generational".into();
+        assert!(super::validate(&input).is_err());
     }
 
     #[test]
