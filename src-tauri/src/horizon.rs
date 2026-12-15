@@ -1063,6 +1063,7 @@ pub(crate) async fn launch(
         stdin.write_all(serde_json::to_string(&session)?.as_bytes())?;
     }
     let started_at = Utc::now();
+    crate::discord::start(state, instance, started_at);
     let stdout = child
         .stdout
         .take()
@@ -1105,6 +1106,7 @@ pub(crate) async fn launch(
         state.store.clone(),
         state.processes.clone(),
         None,
+        state.discord.clone(),
     );
     let mut instances = state.store.instances()?;
     if let Some(stored) = instances.iter_mut().find(|item| item.id == instance.id) {

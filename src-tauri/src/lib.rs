@@ -5,9 +5,11 @@ mod browser;
 mod content;
 mod content_meta;
 mod crash;
+mod discord;
 mod download;
 mod error;
 mod gc_scan;
+mod hardware;
 mod horizon;
 mod horizon_servers;
 mod http;
@@ -26,6 +28,7 @@ mod servers;
 mod storage;
 mod store;
 mod transfer;
+mod verify;
 mod versions;
 mod zip_remote;
 
@@ -41,6 +44,7 @@ pub struct AppState {
     pub processes: Arc<Mutex<HashMap<String, Arc<Mutex<Child>>>>>,
     pub auth_cancel: AtomicBool,
     pub(crate) hash_cache: Mutex<HashMap<std::path::PathBuf, providers::cross::CachedHashes>>,
+    pub discord: Arc<Mutex<Option<discord::Presence>>>,
 }
 
 impl AppState {
@@ -51,6 +55,7 @@ impl AppState {
             processes: Arc::new(Mutex::new(HashMap::new())),
             auth_cancel: AtomicBool::new(false),
             hash_cache: Mutex::new(HashMap::new()),
+            discord: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -74,6 +79,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             store::get_settings,
+            hardware::hardware_info,
+            discord::discord_available,
             storage::storage_info,
             storage::change_storage_directory,
             storage::open_storage_folder,
@@ -141,6 +148,8 @@ pub fn run() {
             backup::restore_backup,
             backup::delete_backup,
             crash::diagnose_crash,
+            verify::verify_instance,
+            verify::repair_instance,
             modpacks::import_modrinth_pack,
             modpacks::install_modrinth_modpack,
         ])

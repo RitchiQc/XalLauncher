@@ -85,6 +85,29 @@ export interface CrashReport {
   generatedAt: string;
 }
 
+export interface VerifyIssue {
+  file: string;
+  reason: string;
+}
+
+export interface VerifyReport {
+  checked: number;
+  missing: number;
+  invalid: number;
+  repaired: number;
+  remaining: VerifyIssue[];
+  corruptMods: string[];
+}
+
+export interface HardwareInfo {
+  cpu: string;
+  gpu: string;
+  os: string;
+  memoryMb: number;
+  logicalCores: number;
+  recommendedMemoryMb: number;
+}
+
 export interface MinecraftVersion {
   id: string;
   kind: string;
@@ -163,6 +186,7 @@ export interface AppSettings {
   reducedMotion: boolean;
   downloadConcurrency: number;
   discordEnabled: boolean;
+  discordShowInstance: boolean;
   autoUpdate: boolean;
   showHorizonOfficialServer: boolean;
 }

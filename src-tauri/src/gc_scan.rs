@@ -595,7 +595,7 @@ pub fn recommend(
 }
 
 #[cfg(windows)]
-fn total_memory_mb() -> Option<u64> {
+pub(crate) fn total_memory_mb() -> Option<u64> {
     #[repr(C)]
     struct MemoryStatusEx {
         length: u32,
@@ -630,7 +630,7 @@ fn total_memory_mb() -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-fn total_memory_mb() -> Option<u64> {
+pub(crate) fn total_memory_mb() -> Option<u64> {
     None
 }
 

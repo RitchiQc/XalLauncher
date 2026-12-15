@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { useI18n } from "@/i18n";
 import { api, errorMessage } from "@/lib/api";
 import { loaderLabels } from "@/lib/format";
 import { useLauncher } from "@/state/LauncherContext";
 import { defaultModules } from "@/types";
-import type { Instance, InstanceInput, Loader, LoaderVersion, MinecraftVersion } from "@/types";
+import type { HardwareInfo, Instance, InstanceInput, Loader, LoaderVersion, MinecraftVersion } from "@/types";
 import { Button, Modal, Toggle } from "./UI";
 
 const loaders: Loader[] = ["vanilla", "fabric", "forge", "neoforge", "quilt", "horizon"];
@@ -28,7 +29,9 @@ function inputFrom(instance?: Instance): InstanceInput {
 
 export function InstanceForm({ existing, onClose, onSaved }: { existing?: Instance; onClose: () => void; onSaved: (instance: Instance) => void }) {
   const { perform } = useLauncher();
+  const { t } = useI18n();
   const [input, setInput] = useState(() => inputFrom(existing));
+  const [system, setSystem] = useState<HardwareInfo>();
   const [versions, setVersions] = useState<MinecraftVersion[]>([]);
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersion[]>([]);
   const [snapshots, setSnapshots] = useState(false);
@@ -39,6 +42,12 @@ export function InstanceForm({ existing, onClose, onSaved }: { existing?: Instan
   const [saving, setSaving] = useState(false);
   const patch = <K extends keyof InstanceInput>(key: K, value: InstanceInput[K]) => setInput((current) => ({ ...current, [key]: value }));
   const isHorizon = input.loader === "horizon";
+
+  useEffect(() => {
+    let active = true;
+    void api.hardwareInfo().then((value) => { if (active) setSystem(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -92,7 +101,7 @@ export function InstanceForm({ existing, onClose, onSaved }: { existing?: Instan
         {loaderVersions.map((version) => <option value={version.version} key={version.version}>{isHorizon ? (version.version === "nightly" ? "Nightly (dernier build)" : version.version) : `${version.version}${version.stable ? " · Stable" : " · Expérimentale"}`}</option>)}
       </select>{loaderLoading ? <LoaderCircle className="spin" size={16} /> : null}</div></label> : null}
       <div className="field field-full"><span>Couleur de l’instance</span><div className="color-picker">{colors.map((color) => <button type="button" key={color} className={input.color === color ? "selected" : ""} style={{ background: color }} onClick={() => patch("color", color)} aria-label={`Couleur ${color}`} />)}</div></div>
-      {isHorizon ? <div className="field"><span>Moteur natif</span><small>Horizon est un client Rust : la RAM et les arguments JVM ne s’appliquent pas. Un JDK 25 Temurin est installé uniquement pour préparer les ressources 26.3.</small></div> : <label className="field"><span>Mémoire maximale · {(input.memoryMax / 1024).toFixed(1)} Go</span><input type="range" min={1024} max={16384} step={512} value={input.memoryMax} onChange={(event) => patch("memoryMax", Number(event.target.value))} /></label>}
+      {isHorizon ? <div className="field"><span>Moteur natif</span><small>Horizon est un client Rust : la RAM et les arguments JVM ne s’appliquent pas. Un JDK 25 Temurin est installé uniquement pour préparer les ressources 26.3.</small></div> : <label className="field"><span>Mémoire maximale · {(input.memoryMax / 1024).toFixed(1)} Go</span><input type="range" min={1024} max={16384} step={512} value={input.memoryMax} onChange={(event) => patch("memoryMax", Number(event.target.value))} />{system ? <small>{t("instance.memory.recommended", { memory: Math.round(system.recommendedMemoryMb / 1024), total: Math.round(system.memoryMb / 1024) })}</small> : null}</label>}
       <label className="field"><span>Serveur au lancement (facultatif)</span><input value={input.serverAddress ?? ""} onChange={(event) => patch("serverAddress", event.target.value || undefined)} placeholder="play.exemple.fr:25565" /></label>
       <div className="field-full inline-options">{!isHorizon ? <Toggle checked={snapshots} onChange={setSnapshots} label="Afficher les snapshots" /> : null}<Toggle checked={input.fullscreen} onChange={(value) => patch("fullscreen", value)} label="Plein écran" /><Toggle checked={input.closeOnLaunch} onChange={(value) => patch("closeOnLaunch", value)} label="Masquer le launcher en jeu" /></div>
       <details className="advanced field-full"><summary>Réglages avancés</summary><div className="form-grid">

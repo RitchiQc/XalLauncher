@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, Download, ExternalLink, FolderOpen, Globe2, HardDrive, KeyRound, Languages, MonitorCog, Moon, Palette, RefreshCw, Save, Sparkles, Sun } from "lucide-react";
+import { Check, Cpu, Download, ExternalLink, FolderOpen, Gamepad2, Globe2, HardDrive, KeyRound, Languages, MonitorCog, Moon, Palette, RefreshCw, Save, Sparkles, Sun } from "lucide-react";
 import { Button, PageHeader, ProgressBar, Toggle } from "@/components/UI";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
 import { clearSkippedUpdate, skippedUpdateVersion } from "@/lib/updates";
 import { useLauncher } from "@/state/LauncherContext";
-import type { CurseforgeKeyStatus, StorageInfo } from "@/types";
+import type { CurseforgeKeyStatus, HardwareInfo, StorageInfo } from "@/types";
 
 const accents = ["#8b5cf6", "#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
 
@@ -22,8 +22,12 @@ export function SettingsPage() {
   const [curseforge, setCurseforge] = useState<CurseforgeKeyStatus>();
   const [curseforgeKey, setCurseforgeKey] = useState("");
   const [curseforgeBusy, setCurseforgeBusy] = useState(false);
+  const [discordAvailable, setDiscordAvailable] = useState<boolean>();
+  const [system, setSystem] = useState<HardwareInfo>();
   useEffect(() => { void api.storageInfo().then(setStorage).catch(() => undefined); }, []);
   useEffect(() => { void api.curseforgeKeyStatus().then(setCurseforge).catch(() => undefined); }, []);
+  useEffect(() => { void api.discordAvailable().then(setDiscordAvailable).catch(() => setDiscordAvailable(false)); }, []);
+  useEffect(() => { void api.hardwareInfo().then(setSystem).catch(() => undefined); }, []);
   const dirty = JSON.stringify(form) !== JSON.stringify(settings);
   function patch<K extends keyof typeof form>(key: K, value: (typeof form)[K]) { setForm((current) => ({ ...current, [key]: value })); }
   async function save() {
@@ -83,6 +87,10 @@ export function SettingsPage() {
       <Toggle checked={form.showHorizonOfficialServer} onChange={(value) => patch("showHorizonOfficialServer", value)} label={t("settings.horizon.show")} />
       <div className="setting-row"><span><small>{t("settings.horizon.hint")}</small></span></div>
     </div></section>
+    <section className="settings-section panel"><header><Gamepad2 /><div><h2>{t("settings.discord.title")}</h2><p>{t("settings.discord.description")}</p></div></header><div className="settings-body">
+      <Toggle checked={form.discordEnabled} onChange={(value) => patch("discordEnabled", value)} label={t("settings.discord.enable")} disabled={discordAvailable === false} hint={discordAvailable === false ? t("settings.discord.unavailable") : t("settings.discord.enableHint")} />
+      <Toggle checked={form.discordShowInstance} onChange={(value) => patch("discordShowInstance", value)} label={t("settings.discord.showInstance")} disabled={!form.discordEnabled} hint={t("settings.discord.showInstanceHint")} />
+    </div></section>
     <section className="settings-section panel"><header><KeyRound /><div><h2>{t("settings.curseforge.title")}</h2><p>{t("settings.curseforge.description")}</p></div></header><div className="settings-body">
       <div className="setting-row"><span><strong>{t("settings.curseforge.key")}</strong><small>{curseforgeStatus()}</small><small>{curseforge?.source === "builtin" ? t("settings.curseforge.builtinNote") : t("settings.curseforge.securityNote")}</small></span><span className="info-pill">{curseforge?.configured ? <><Check size={14} />{curseforge.source === "builtin" ? t("settings.curseforge.pillBuiltin") : t("settings.curseforge.pillReady")}</> : t("settings.curseforge.pillMissing")}</span></div>
       {curseforge === undefined ? <div className="panel-loading"><RefreshCw className="spin" />{t("settings.curseforge.checking")}</div> : curseforge.source === "builtin" ? null : <>
@@ -100,6 +108,14 @@ export function SettingsPage() {
       {availableUpdate ? <div className="setting-row"><span><small>{t("settings.updates.available", { version: availableUpdate.version })}</small></span><span className="info-pill"><Check size={14} />{t("settings.updates.availablePill")}</span></div> : null}
       {skippedUpdateVersion() ? <div className="setting-row"><span><small>{t("settings.updates.skipped", { version: skippedUpdateVersion() ?? "" })}</small></span><Button variant="ghost" onClick={() => { clearSkippedUpdate(); void checkUpdates(true); }}>{t("settings.updates.restore")}</Button></div> : null}
       {updateProgress !== undefined ? <ProgressBar value={updateProgress} label={updatePhase === "installing" ? t("settings.updates.installing") : t("settings.updates.downloading")} /> : null}
+    </div></section>
+    <section className="settings-section panel"><header><Cpu /><div><h2>{t("settings.system.title")}</h2><p>{t("settings.system.description")}</p></div></header><div className="settings-body">
+      {system ? <>
+        <div className="setting-row"><span><strong>{t("settings.system.cpu")}</strong><small>{system.cpu}</small></span></div>
+        <div className="setting-row"><span><strong>{t("settings.system.gpu")}</strong><small>{system.gpu}</small></span></div>
+        <div className="setting-row"><span><strong>{t("settings.system.memory")}</strong><small>{t("settings.system.memoryValue", { total: Math.round(system.memoryMb / 1024), cores: system.logicalCores })}</small></span><span className="info-pill">{t("settings.system.recommendedValue", { memory: Math.round(system.recommendedMemoryMb / 1024) })}</span></div>
+        <div className="setting-row"><span><strong>{t("settings.system.os")}</strong><small>{system.os}</small></span></div>
+      </> : <div className="panel-loading"><RefreshCw className="spin" />{t("common.loading")}</div>}
     </div></section>
     <section className="settings-section panel about-section"><header><MonitorCog /><div><h2>{t("settings.about.title")}</h2><p>{t("settings.about.description", { version: __APP_VERSION__ })}</p></div></header><div className="settings-body"><p>{t("settings.about.bodyBefore")} <strong>Xaltar Studio</strong> {t("settings.about.bodyAfter")}</p></div></section>
   </div>;

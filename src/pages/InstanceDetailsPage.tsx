@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Box, CircleStop, Cpu, Download, FolderOpen, Globe2, Image, Layers, Package, Pencil, Play, Puzzle, RotateCcw, Save, Settings2, Sparkles, Terminal } from "lucide-react";
+import { ArrowLeft, Box, CircleStop, Cpu, Download, FolderOpen, Globe2, Image, Layers, Package, Pencil, Play, Puzzle, RotateCcw, Save, Settings2, Sparkles, Terminal, Wrench } from "lucide-react";
 import { BackupPanel } from "@/components/BackupPanel";
 import { ContentPanel } from "@/components/ContentPanel";
 import { ExportInstanceDialog } from "@/components/ExportInstanceDialog";
@@ -10,7 +10,9 @@ import { InstanceArtwork } from "@/components/InstanceArtwork";
 import { InstanceForm } from "@/components/InstanceForm";
 import { LogPanel } from "@/components/LogPanel";
 import { ModulesPanel } from "@/components/ModulesPanel";
+import { RepairDialog } from "@/components/RepairDialog";
 import { Button, ProgressBar } from "@/components/UI";
+import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
 import { formatDuration } from "@/lib/format";
@@ -34,10 +36,12 @@ export function InstanceDetailsPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { t } = useI18n();
   const { instances, running, gcScans, startGame, stopGame, progress, refreshInstances, setActiveInstanceId, perform } = useLauncher();
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [repairing, setRepairing] = useState(false);
   const [launching, setLaunching] = useState(false);
   const requestedTab = searchParams.get("tab");
   useEffect(() => {
@@ -83,6 +87,7 @@ export function InstanceDetailsPage() {
     <section className="instance-detail-hero"><InstanceArtwork instance={instance} compact /><div className="detail-actions">
       <Button variant="secondary" onClick={() => setEditing(true)}><Pencil size={17} />Modifier</Button>
       <Button variant="secondary" onClick={() => setExporting(true)}><Download size={17} />Exporter</Button>
+      <Button variant="secondary" onClick={() => setRepairing(true)}><Wrench size={17} />{t("repair.button")}</Button>
       <Button variant="secondary" className="icon-button" title="Ouvrir le dossier" onClick={() => void perform(() => api.openFolder(instance.id))}><FolderOpen size={19} /></Button>
       <Button variant="secondary" className="icon-button" title="Changer l'image de l'instance" onClick={() => void changeIcon()}><Image size={19} /></Button>
       {instance.iconFile || instance.iconUrl ? <Button variant="secondary" className="icon-button" title="Réinitialiser l'image" onClick={() => void resetIcon()}><RotateCcw size={18} /></Button> : null}
@@ -98,5 +103,6 @@ export function InstanceDetailsPage() {
     {tab === "logs" ? <LogPanel instanceId={instance.id} /> : null}
     {editing ? <InstanceForm existing={instance} onClose={() => setEditing(false)} onSaved={saved} /> : null}
     {exporting ? <ExportInstanceDialog instance={instance} onClose={() => setExporting(false)} /> : null}
+    {repairing ? <RepairDialog instanceId={instance.id} horizon={horizon} onClose={() => setRepairing(false)} /> : null}
   </div>;
 }

@@ -186,6 +186,8 @@ pub struct AppSettings {
     pub reduced_motion: bool,
     pub download_concurrency: usize,
     pub discord_enabled: bool,
+    #[serde(default = "default_true")]
+    pub discord_show_instance: bool,
     pub auto_update: bool,
     #[serde(default)]
     pub show_horizon_official_server: bool,
@@ -200,6 +202,7 @@ impl Default for AppSettings {
             reduced_motion: false,
             download_concurrency: 8,
             discord_enabled: false,
+            discord_show_instance: true,
             auto_update: true,
             show_horizon_official_server: false,
         }
@@ -387,4 +390,22 @@ pub struct CrashReport {
     pub crash_file: Option<String>,
     pub log_excerpt: String,
     pub generated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyIssue {
+    pub file: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyReport {
+    pub checked: usize,
+    pub missing: usize,
+    pub invalid: usize,
+    pub repaired: usize,
+    pub remaining: Vec<VerifyIssue>,
+    pub corrupt_mods: Vec<String>,
 }

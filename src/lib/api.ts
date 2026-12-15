@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("update_settings", { settings }),
+  discordAvailable: () => invoke<boolean>("discord_available"),
+  hardwareInfo: () => invoke<HardwareInfo>("hardware_info"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   changeStorageDirectory: (path: string, migrate: boolean) => invoke<StorageInfo>("change_storage_directory", { path, migrate }),
   openStorageFolder: () => invoke<void>("open_storage_folder"),
@@ -43,6 +45,8 @@ export const api = {
   modpackContents: (provider: ContentProvider, projectIds: string[]) => invoke<PackContents[]>("modpack_contents", { provider, projectIds }),
   listPackContents: (provider: ContentProvider) => invoke<PackContents[]>("list_pack_contents", { provider }),
   diagnoseCrash: (instanceId: string) => invoke<CrashReport>("diagnose_crash", { instanceId }),
+  verifyInstance: (id: string) => invoke<VerifyReport>("verify_instance", { id }),
+  repairInstance: (id: string) => invoke<VerifyReport>("repair_instance", { id }),
   projectVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_modrinth_versions", { projectId, instanceId }),
   curseforgeVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_curseforge_versions", { projectId, instanceId }),
   installProject: (projectId: string, instanceId: string, versionId: string) => invoke<ContentEntry>("install_modrinth_project", { projectId, instanceId, versionId }),

@@ -28,7 +28,7 @@ pub(crate) fn emit(app: &AppHandle, label: &str, current: u64, total: u64) {
     );
 }
 
-fn rules_allow(rules: Option<&Vec<Value>>) -> bool {
+pub(crate) fn rules_allow(rules: Option<&Vec<Value>>) -> bool {
     let Some(rules) = rules else {
         return true;
     };
@@ -790,6 +790,7 @@ pub async fn launch_instance(
     let pid = child.id();
     crate::modules::tune_process(pid, &instance.modules, performance_cores);
     let started_at = Utc::now();
+    crate::discord::start(&state, &instance, started_at);
     let stdout = child
         .stdout
         .take()
@@ -831,6 +832,7 @@ pub async fn launch_instance(
         state.store.clone(),
         state.processes.clone(),
         Some(argument_file),
+        state.discord.clone(),
     );
     let mut instances = state.store.instances()?;
     if let Some(stored) = instances.iter_mut().find(|item| item.id == id) {
@@ -879,6 +881,7 @@ pub(crate) fn monitor_process(
     store: Store,
     processes: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<Child>>>>>,
     argument_file: Option<PathBuf>,
+    discord: Arc<Mutex<Option<crate::discord::Presence>>>,
 ) {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
@@ -894,6 +897,9 @@ pub(crate) fn monitor_process(
         }
         if let Ok(mut processes) = processes.lock() {
             processes.remove(&id);
+        }
+        if let Some(mut presence) = discord.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = presence.clear();
         }
         if let Some(argument_file) = argument_file {
             let _ = fs::remove_file(argument_file);

@@ -17,6 +17,7 @@ vi.mock("@/lib/api", () => ({
     loaderVersions: mocks.loaderVersions,
     createInstance: mocks.createInstance,
     updateInstance: mocks.updateInstance,
+    hardwareInfo: () => Promise.resolve({ cpu: "CPU", gpu: "GPU", os: "Windows", memoryMb: 16384, logicalCores: 8, recommendedMemoryMb: 8192 }),
   },
   errorMessage: (error: unknown) => typeof error === "string" ? error : error instanceof Error ? error.message : "Une erreur inattendue est survenue",
 }));

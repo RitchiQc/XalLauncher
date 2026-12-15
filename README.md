@@ -28,6 +28,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Installateurs Forge et NeoForge exécutés dans le dossier de données avec un `launcher_profiles.json` minimal créé **à la demande** (jamais écrasé s’il existe, et ignoré si `launcher_profiles_microsoft_store.json` est déjà présent) : l’erreur « There is no minecraft launcher profile » ne peut plus bloquer l’installation. Leur journal est écrit dans `cache/` et joint au message d’erreur en cas d’échec.
 - L’`ignoreList` de BootstrapLauncher est complété avec le **nom réel du jar client** (`versions/<version>/<version>.jar`) juste avant le lancement : les instances Forge et NeoForge 1.17+ ne peuvent plus échouer sur l’erreur JPMS `Modules minecraft and _1._21._1 export package net.minecraft.obfuscate` (jar Minecraft chargé deux fois dans la couche de modules).
 - Détection automatique de la version Java requise ou choix explicite de **Java 8, 11, 17, 21 ou 25** par instance, avec installation et vérification d’Eclipse Temurin.
+- **Détection matérielle** : processeur, carte graphique, RAM totale, cœurs logiques et version de Windows dans `Paramètres > Système`, avec la **mémoire conseillée** (RAM totale − 2 Go, plafonnée à 8 Go, 12 Go au-delà de 32 Go) rappelée sous le curseur mémoire de chaque instance.
 - Téléchargements HTTPS vérifiés du client, des bibliothèques, des natives et des assets.
 - Reprise des téléchargements, tentatives automatiques et vérification SHA-1, SHA-256 ou SHA-512 selon les métadonnées disponibles.
 - Java Temurin vérifié par SHA-256 ; empreinte locale de `java.exe` contrôlée avant chaque lancement. Les runtimes sont mis en cache par version majeure dans `runtimes/` et réutilisés entre les instances.
@@ -39,6 +40,7 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 - Classpaths longs via fichier d’arguments Java sur les runtimes compatibles.
 - Console en direct, journal local, arrêt du processus et temps de jeu.
 - Import d’instances Modrinth (`.mrpack`), Prism Launcher / MultiMC (`.zip` ou dossier) avec détection automatique du format, restauration des réglages Prism (RAM, serveur) et des réglages XalLauncher (`xallauncher.json`).
+- **Vérification et réparation de l’installation** : contrôle le jar client, les bibliothèques, l’index d’assets et la présence des objets d’assets (empreintes SHA-1), signale les mods `.jar` illisibles, puis **retélécharge uniquement ce qui manque ou est corrompu** avec les mêmes empreintes que le manifeste Mojang. La vérification est en lecture seule ; la réparation est bloquée pendant une partie et ne s’applique pas aux instances Horizon (contrôlées par `horizon-prepare --check`).
 - Export d’une instance en `.mrpack` autonome, réimportable dans XalLauncher, Prism Launcher, MultiMC, ATLauncher et Modrinth App, avec inclusion facultative des mondes et des captures.
 - L’interface indique les formats supportés dans le dialogue d’import ; les formats non reconnus produisent un message explicite.
 
@@ -117,6 +119,7 @@ Chaque instance possède un onglet **Modules**. Les réglages sont appliqués au
 - Thèmes sombre, clair et **Espace** (nébuleuses animées et étoiles scintillantes), accents, animations réductibles et centre de progression.
 - Recherche manuelle ou automatique de mises à jour signées via GitHub Releases (le dépôt ou l’hébergement du manifeste doit être accessible publiquement). Dès qu’une version est disponible, une **fenêtre de mise à jour** s’ouvre au démarrage (notes de version, progression, « Mettre à jour », « Plus tard », « Ignorer cette version » mémorisée et rappel dans la barre latérale) ; rien ne s’installe sans confirmation, et l’installation est bloquée tant que Minecraft tourne. Sous Windows, le launcher se ferme volontairement lorsque l’installeur démarre, puis redémarre à la fin.
 - Interface **bilingue français / anglais** (`Paramètres > Apparence > Langue`) : la navigation, les paramètres, les messages du launcher et le formatage des dates, nombres et tailles suivent la langue choisie. La migration des pages métier (accueil, instances, contenu, comptes, serveurs) est en cours.
+- **Discord Rich Presence** (désactivé par défaut) : pendant une partie, le statut Discord affiche le nom de l’instance (masquable) et le modloader avec la version Minecraft. La présence utilise l’IPC local de Discord (named pipe), s’affiche uniquement quand un jeu tourne et disparaît à l’arrêt. Elle nécessite une application Discord dont l’identifiant public est intégré au build (`XAL_DISCORD_CLIENT_ID`).
 
 ## Stockage et emplacement des données
 
@@ -213,6 +216,17 @@ La clé intégrée est compilée dans le binaire : elle est invisible dans l’i
 
 Les réponses de l’API ne sont pas mises en cache de façon persistante : les métadonnées minimales des contenus installés (fournisseur, projet, version, icône) sont conservées dans `instances/<id>/metadata/`, hors du dossier de jeu. Les empreintes CurseForge (MurmurHash2) et SHA-1 servent uniquement à reconnaître un contenu déjà installé, y compris depuis l’autre plateforme.
 
+## Configuration Discord
+
+Le Rich Presence est optionnel et désactivé par défaut (`Paramètres > Discord`). Il utilise l’IPC local de Discord (named pipe `discord-ipc-0` à `discord-ipc-9`) : aucune connexion réseau, aucun jeton, aucune donnée de compte n’est transmise.
+
+1. Créez une application sur `https://discord.com/developers/applications`.
+2. Copiez son **Application ID** (identifiant public, ce n’est pas un secret).
+3. Pour les Releases, créez la **variable** de dépôt `XAL_DISCORD_CLIENT_ID` dans `Settings > Secrets and variables > Actions > Variables` : le workflow de Release l’intègre au build.
+4. Pour un build local : `$env:XAL_DISCORD_CLIENT_ID = "ton-application-id"` puis `npm.cmd run tauri build`.
+
+Sans identifiant intégré, la commande `discord_available` renvoie `false` et les deux options Discord restent désactivées avec leur raison affichée.
+
 ## Dépannage de la connexion Microsoft
 
 ### Le navigateur réutilise le mauvais compte (code d’appareil)
@@ -297,6 +311,9 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - `src-tauri/examples/bake_branding.rs` : rendu hors-ligne du panorama (volume 256³, raymarching, poussière, bloom, dithering) vers `src-tauri/assets/branding/`.
 - `src-tauri/src/options.rs` : lecture/écriture sûre d’`options.txt`.
 - `src-tauri/src/crash.rs` : diagnostic des plantages.
+- `src-tauri/src/discord.rs` : Rich Presence Discord (IPC named pipe, activité au lancement et effacement à l’arrêt, nom d’instance masquable).
+- `src-tauri/src/verify.rs` : vérification et réparation de l’installation (client, bibliothèques, assets, jars de mods illisibles).
+- `src-tauri/src/hardware.rs` : détection matérielle (registre Windows, RAM totale, cœurs logiques) et mémoire conseillée.
 
 ## Limites actuelles
 
@@ -315,7 +332,9 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - Le Branding est un resource pack (menu, splashs, icône, titre) ; l’écran de chargement et l’icône de fenêtre 100 % personnalisés nécessiteraient un mod compagnon, non inclus.
 - Le panorama de branding pèse environ 26 Mo de PNG embarqués (~4 à 5 Mo par face), et chaque instance reçoit sa propre copie du pack. Modifier le panorama impose de relancer `bake_branding` puis de reconstruire l’application.
 - La traduction anglaise est en cours : les pages métier (accueil, instances, contenu, comptes, serveurs) et les messages d’erreur du backend restent en français. Les identifiants internes de commande Tauri et les journaux ne sont jamais traduits.
-- Discord Rich Presence et la mise à jour automatique des mods ne sont pas implémentés.
+- La vérification couvre la couche vanilla (client, bibliothèques Mojang, assets) : les fichiers propres au modloader et les mods ne sont pas retéléchargés par la réparation. Un jar de mod illisible est signalé et doit être réinstallé depuis sa fiche. Les objets d’assets sont contrôlés par existence, pas par empreinte (des milliers de fichiers).
+- La mise à jour automatique des mods n’est pas implémentée.
+- Le Rich Presence n’est disponible que si le build contient `XAL_DISCORD_CLIENT_ID` ; sans cet identifiant public, l’option reste désactivée dans les paramètres. Discord doit être lancé au moment du lancement du jeu : la présence n’est ni rétablie en cours de partie (redémarrage de Discord compris) ni affichée en dehors d’une partie.
 - Les tests de connexion, de possession du jeu et de lancement authentifié exigent un compte Microsoft réel ; ils ne sont pas simulés en CI.
 - **Horizon** ne prend en charge que Minecraft Java Edition 26.3. Les mods Java Fabric/Forge/NeoForge/Quilt sont incompatibles ; le marché Horizon ne les propose pas.
 - Les **mods natifs Horizon** (`native-mod`) sont installés en paquets source `.hmod` dans `horizon-native-mods/<id>.hmod` et activés dans `horizon-mods.txt`, mais XalLauncher **ne compile pas** ces mods : ils restent inactifs tant qu’un build natif Horizon n’a pas été produit par le launcher officiel. Les versions marquées `broken_on` sont masquées de l’explorateur ; celles incluses par un modpack sont installées avec l’avertissement « build requis ». Le manifeste `horizon-mod.toml` est validé (id, version, API 0.2, `native.game`, pins `horizon`/`mixins`). Les anciens `.hnmod` et dossiers extraits restent listés comme « ancien format — incompatible » : ils ne se chargent plus avec Horizon actuel, ne sont pas supprimés automatiquement et peuvent être remplacés ou supprimés depuis l’onglet Mods natifs.

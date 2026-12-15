@@ -33,6 +33,11 @@ impl Store {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    #[cfg(test)]
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self { root }
+    }
     pub fn instance_dir(&self, id: &str) -> PathBuf {
         self.root.join("instances").join(id)
     }
@@ -145,6 +150,9 @@ pub fn update_settings(
         return Err(AppError::new("Paramètres d’apparence invalides"));
     }
     state.store.save_settings(&settings)?;
+    if !settings.discord_enabled {
+        crate::discord::stop(&state);
+    }
     Ok(settings)
 }
 
