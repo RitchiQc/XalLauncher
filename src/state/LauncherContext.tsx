@@ -1,8 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { t } from "@/i18n/translate";
 import { api, errorMessage } from "@/lib/api";
+import { confirmAction } from "@/lib/dialog";
+import { inputFrom } from "@/lib/instanceInput";
+import { gcPresetInfo, javaUpgradeWarning } from "@/lib/java";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
-import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, GcScanReport, Instance, ProgressEvent, ServerEntry } from "@/types";
+import { defaultModules } from "@/types";
+import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, GcPreset, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
@@ -38,6 +43,7 @@ type LauncherContextValue = {
   dismissUpdatePrompt: () => void;
   skipAvailableUpdate: () => void;
   diagnoseCrash: (instanceId: string) => Promise<void>;
+  applyGcPreset: (instanceId: string, preset: GcPreset, options?: { javaMajor?: number }) => Promise<void>;
   setActiveAccountId: (id: string) => void;
   setActiveInstanceId: (id: string) => void;
   setSettings: (settings: AppSettings) => void;
@@ -87,24 +93,24 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   }, [dismissToast]);
 
   const checkUpdates = useCallback(async (manual = false): Promise<UpdateInfo | undefined> => {
-    if (manual) setUpdateStatus("Recherche d’une mise à jour…");
+    if (manual) setUpdateStatus(t("update.status.searching"));
     let update: Awaited<ReturnType<typeof findUpdate>> = null;
     try {
       update = await findUpdate();
     } catch (error) {
       const message = errorMessage(error);
-      setUpdateStatus(`Vérification impossible : ${message}`);
+      setUpdateStatus(t("update.status.failed", { message }));
       if (manual) notify(message, "error");
       return undefined;
     }
     if (!update) {
       setAvailableUpdate(undefined);
-      setUpdateStatus("Vous utilisez la dernière version disponible.");
+      setUpdateStatus(t("update.status.latest"));
       return undefined;
     }
     const info = updateInfo(update);
     if (!manual && info.version === skippedUpdateVersion()) {
-      setUpdateStatus(`Version ${info.version} ignorée.`);
+      setUpdateStatus(t("update.status.skipped", { version: info.version }));
       void update.close().catch(() => undefined);
       return undefined;
     }
@@ -115,7 +121,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     setUpdatePhase("idle");
     setUpdateProgress(undefined);
     setUpdatePrompt(true);
-    setUpdateStatus(`Version ${info.version} disponible.`);
+    setUpdateStatus(t("update.status.available", { version: info.version }));
     return info;
   }, [notify]);
 
@@ -141,7 +147,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
         setUpdatePhase("installing");
         setUpdateProgress(100);
       });
-      notify("Mise à jour installée. XalLauncher va redémarrer.", "success");
+      notify(t("update.toast.installed"), "success");
     } catch (error) {
       notify(errorMessage(error), "error");
     }
@@ -160,7 +166,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     const update = updateRef.current;
     updateRef.current = null;
     void update?.close().catch(() => undefined);
-    if (info) notify(`Version ${info.version} ignorée`, "info");
+    if (info) notify(t("update.toast.skipped", { version: info.version }), "info");
   }, [availableUpdate, notify]);
 
   const refreshAccounts = useCallback(async () => setAccounts(await api.accounts()), []);
@@ -205,7 +211,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
         const target = instancesRef.current.find((instance) => instance.id === event.payload.instanceId);
         if (!stoppedByUser && typeof event.payload.code === "number" && event.payload.code !== 0 && target?.modules?.crashDiagnosis !== false) {
           void diagnoseCrash(event.payload.instanceId).then(() => {
-            notify("Minecraft a crashé — diagnostic disponible dans Journaux", "error");
+            notify(t("crash.toast"), "error");
           });
         }
       }),
@@ -226,6 +232,21 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   useEffect(() => { instancesRef.current = instances; }, [instances]);
 
   useEffect(() => {
+    if (!instances.length) return;
+    let active = true;
+    Promise.all(instances.map((instance) => api.readGcScan(instance.id).catch(() => null)))
+      .then((reports) => {
+        if (!active) return;
+        setGcScans((items) => {
+          const merged: Record<string, GcScanReport> = { ...items };
+          for (const report of reports) if (report && !merged[report.instanceId]) merged[report.instanceId] = report;
+          return merged;
+        });
+      });
+    return () => { active = false; };
+  }, [instances.length]);
+
+  useEffect(() => {
     if (!ready || !settings.autoUpdate || updateChecked.current) return;
     updateChecked.current = true;
     void checkUpdates();
@@ -243,8 +264,28 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     } catch (error) { notify(errorMessage(error), "error"); return undefined; }
   }, [notify]);
 
+  const applyGcPreset = useCallback(async (instanceId: string, preset: GcPreset, options?: { javaMajor?: number }) => {
+    const instance = instancesRef.current.find((item) => item.id === instanceId);
+    if (!instance) return;
+    const javaMajor = options?.javaMajor ?? instance.javaMajor;
+    if (options?.javaMajor) {
+      const warning = javaUpgradeWarning(instance.versionId, options.javaMajor);
+      if (warning) {
+        const key = warning === "java25" ? "gc.confirm.java25" : "gc.confirm.oldMinecraft";
+        const confirmed = await confirmAction(t(key, { java: options.javaMajor }), t("gc.confirm.title"), "warning");
+        if (!confirmed) return;
+      }
+    }
+    const modules: ModuleState = { ...(instance.modules ?? defaultModules), performance: true, performanceJvm: true, performanceGc: preset };
+    const updated = await perform(
+      () => api.updateInstance(instanceId, inputFrom(instance, modules, { javaMajor })),
+      t("gc.toast.applied", { preset: gcPresetInfo(preset).label }),
+    );
+    if (updated) setInstances((items) => items.map((item) => item.id === instanceId ? updated : item));
+  }, [perform]);
+
   const startGame = useCallback(async (instanceId: string, serverAddress?: string): Promise<boolean> => {
-    if (!activeAccountId) { notify("Connectez un compte Microsoft avant de jouer", "error"); return false; }
+    if (!activeAccountId) { notify(t("launch.noAccount"), "error"); return false; }
     try {
       await api.launch(instanceId, activeAccountId, serverAddress);
       setRunning((items) => new Set(items).add(instanceId));
@@ -261,12 +302,12 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     ready, settings, accounts, instances, servers,
     activeAccount: accounts.find((account) => account.id === activeAccountId),
     activeInstance: instances.find((instance) => instance.id === activeInstanceId),
-    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash,
+    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, setSettings, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame,
     perform, notify, dismissToast, clearDeviceCode: () => setDeviceCode(undefined),
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus,
     checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate,
-  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash,
+  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast,
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus, checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate]);
 

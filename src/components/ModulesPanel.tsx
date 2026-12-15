@@ -1,12 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Activity, Gauge, Save, ShieldAlert, Sparkles } from "lucide-react";
 import { Button, Toggle } from "@/components/UI";
+import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatGcPercent, formatMilliseconds } from "@/lib/format";
-import { effectiveJava, gcPresetInfo, gcPresets } from "@/lib/java";
+import { inputFrom } from "@/lib/instanceInput";
+import { effectiveJava, gcPresetInfo, gcPresets, nextJavaFor } from "@/lib/java";
 import { useLauncher } from "@/state/LauncherContext";
 import { defaultModules } from "@/types";
-import type { GcScanReport, Instance, InstanceInput, ModuleState } from "@/types";
+import type { GcScanReport, Instance, ModuleState } from "@/types";
 
 const performanceOptions: { key: keyof ModuleState; label: string }[] = [
   { key: "performanceJvm", label: "Arguments JVM optimisés (GC + Aikar)" },
@@ -15,16 +17,6 @@ const performanceOptions: { key: keyof ModuleState; label: string }[] = [
   { key: "performanceEcoqos", label: "Désactiver EcoQoS / throttling" },
   { key: "performanceAffinity", label: "Affinité P-cores (CPU hybrides)" },
 ];
-
-function inputFrom(instance: Instance, modules: ModuleState): InstanceInput {
-  return {
-    name: instance.name, versionId: instance.versionId, loader: instance.loader, loaderVersion: instance.loaderVersion,
-    color: instance.color, memoryMin: instance.memoryMin, memoryMax: instance.memoryMax,
-    resolutionWidth: instance.resolutionWidth, resolutionHeight: instance.resolutionHeight,
-    fullscreen: instance.fullscreen, closeOnLaunch: instance.closeOnLaunch, javaPath: instance.javaPath,
-    javaMajor: instance.javaMajor, jvmArguments: instance.jvmArguments, serverAddress: instance.serverAddress, modules,
-  };
-}
 
 function ModuleCard({ icon, title, description, enabled, onToggle, children }: {
   icon: ReactNode; title: string; description: string; enabled: boolean;
@@ -37,7 +29,8 @@ function ModuleCard({ icon, title, description, enabled, onToggle, children }: {
 }
 
 export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSaved: () => void }) {
-  const { perform, gcScans } = useLauncher();
+  const { perform, gcScans, applyGcPreset } = useLauncher();
+  const { t } = useI18n();
   const [modules, setModules] = useState<ModuleState>(instance.modules ?? defaultModules);
   const [storedScan, setStoredScan] = useState<GcScanReport | null>(null);
 
@@ -86,10 +79,14 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
           </div>
           {performanceOptions.map((option) => <Toggle key={option.key} checked={Boolean(modules[option.key])} onChange={(value) => void update({ [option.key]: value })} label={option.label} />)}
           <Toggle checked={modules.performanceGcScan} onChange={(value) => void update({ performanceGcScan: value })} label="Analyse GC en direct (journal JVM)" />
+          {gcPresets.filter((preset) => java < preset.minimumJava).map((preset) => {
+            const target = nextJavaFor(preset.key, java, instance.versionId);
+            return target ? <button type="button" key={preset.key} className="gc-upgrade" onClick={() => void applyGcPreset(instance.id, preset.key, { javaMajor: target })}>{t("gc.module.upgrade", { preset: preset.label, java: target })}</button> : null;
+          })}
         </div>
         <span className="module-note">options.txt est sauvegardé puis restauré automatiquement quand le module est désactivé. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
 
-        {scan && scan.samples > 0 ? <div className={scan.running ? "gc-scan running" : "gc-scan"}>
+        {scan && scan.samples > 0 ? <div id="gc-scan-card" className={scan.running ? "gc-scan running" : "gc-scan"}>
           <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{gcPresetInfo(scan.preset).label} · {scan.confidence}</small></header>
           <dl className="gc-metrics">
             <div><dt>Pauses</dt><dd>{formatMilliseconds(scan.pauseAvgMs)} moy. · {formatMilliseconds(scan.pauseMaxMs)} max</dd></div>

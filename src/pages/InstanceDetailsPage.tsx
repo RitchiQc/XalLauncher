@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, Box, CircleStop, Cpu, Download, FolderOpen, Globe2, Image, Layers, Package, Pencil, Play, Puzzle, RotateCcw, Save, Settings2, Sparkles, Terminal } from "lucide-react";
 import { BackupPanel } from "@/components/BackupPanel";
 import { ContentPanel } from "@/components/ContentPanel";
 import { ExportInstanceDialog } from "@/components/ExportInstanceDialog";
+import { GcAdviceCard } from "@/components/GcAdvisor";
 import { InstanceArtwork } from "@/components/InstanceArtwork";
 import { InstanceForm } from "@/components/InstanceForm";
 import { LogPanel } from "@/components/LogPanel";
@@ -32,11 +33,19 @@ const tabs = [
 export function InstanceDetailsPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
-  const { instances, running, startGame, stopGame, progress, refreshInstances, setActiveInstanceId, perform } = useLauncher();
+  const [searchParams] = useSearchParams();
+  const { instances, running, gcScans, startGame, stopGame, progress, refreshInstances, setActiveInstanceId, perform } = useLauncher();
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const requestedTab = searchParams.get("tab");
+  useEffect(() => {
+    if (requestedTab && tabs.some((item) => item.id === requestedTab)) setTab(requestedTab);
+  }, [requestedTab]);
+  useEffect(() => {
+    if (tab === "modules") document.getElementById("gc-scan-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [tab]);
   useEffect(() => {
     const current = instances.find((item) => item.id === id);
     if (current?.loader === "horizon" && tab === "modules") setTab("overview");
@@ -80,6 +89,7 @@ export function InstanceDetailsPage() {
       {isRunning ? <Button variant="danger" onClick={() => void stopGame(instance.id)}><CircleStop size={19} />Arrêter</Button> : <Button onClick={() => void launch()} loading={launching}><Play size={19} fill="currentColor" />Jouer</Button>}
     </div></section>
     {progress?.operation === "launch" ? <ProgressBar label={progress.label} value={progress.total ? progress.current / progress.total * 100 : 0} /> : null}
+    <GcAdviceCard instance={instance} scan={gcScans[instance.id]} />
     <nav className="detail-tabs" aria-label="Contenu de l’instance">{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? "active" : ""} onClick={() => setTab(item.id)}><item.icon size={16} />{item.label}</button>)}</nav>
     {tab === "overview" ? <div className="overview-grid"><section className="panel"><span className="eyebrow">Configuration</span><h2>Prête pour l’aventure</h2><dl className="instance-specs"><div><dt>Minecraft</dt><dd>{instance.versionId}</dd></div><div><dt>{horizon ? "Moteur" : "Modloader"}</dt><dd>{horizon ? `Horizon${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}` : `${instance.loader}${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}`}</dd></div>{horizon ? <div><dt>Préparation</dt><dd>JDK 25 Temurin · ressources 26.3</dd></div> : <><div><dt>Mémoire</dt><dd>{instance.memoryMin} Mo — {instance.memoryMax} Mo</dd></div><div><dt>Java</dt><dd>{instance.javaMajor ? `Java ${instance.javaMajor}` : "Automatique"}</dd></div></>}<div><dt>Résolution</dt><dd>{instance.fullscreen ? "Plein écran" : `${instance.resolutionWidth} × ${instance.resolutionHeight}`}</dd></div><div><dt>Temps de jeu</dt><dd>{formatDuration(instance.totalPlaySeconds)}</dd></div><div><dt>Serveur favori</dt><dd>{instance.serverAddress ?? "Aucun"}</dd></div></dl></section><aside className="panel"><Settings2 /><h3>Environnement isolé</h3><p>{horizon ? "Les mods Horizon (.hmod), mondes, packs et captures de cette instance sont isolés des autres installations." : "Les mods, mondes, captures et réglages de cette instance sont stockés séparément des autres installations."}</p>{horizon ? <p className="muted">Les mods natifs Horizon sont installés en bundles ; un build natif Horizon est requis pour les charger.</p> : null}<Button variant="secondary" onClick={() => setTab("backups")}>Protéger mes mondes</Button></aside></div> : null}
     {["mod", "native-mod", "resourcepack", "shader", "world", "screenshot"].includes(tab) ? <ContentPanel instance={instance} kind={tab as "mod" | "native-mod" | "resourcepack" | "shader" | "world" | "screenshot"} /> : null}

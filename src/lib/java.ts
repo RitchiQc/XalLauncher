@@ -35,3 +35,25 @@ export function requiredJava(versionId: string): number {
 export function effectiveJava(instance: { javaMajor?: number; versionId: string }): number {
   return instance.javaMajor ?? requiredJava(instance.versionId);
 }
+
+/** Versions LTS proposées par XalLauncher (miroir de JAVA_MAJORS côté Rust). */
+export const javaMajors = [8, 11, 17, 21, 25] as const;
+
+export function minimumJavaFor(preset: GcPreset): number {
+  return gcPresetInfo(preset).minimumJava;
+}
+
+/** Plus petite LTS disponible qui débloque le preset, ou null si aucune. */
+export function nextJavaFor(preset: GcPreset, currentJava: number, versionId: string): number | null {
+  const required = requiredJava(versionId);
+  const minimum = minimumJavaFor(preset);
+  return javaMajors.find((major) => major >= minimum && major >= required && major > currentJava) ?? null;
+}
+
+export type JavaUpgradeWarning = "oldMinecraft" | "java25";
+
+export function javaUpgradeWarning(versionId: string, target: number): JavaUpgradeWarning | null {
+  if (target >= 25) return "java25";
+  if (target >= 21 && requiredJava(versionId) <= 8) return "oldMinecraft";
+  return null;
+}

@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { AlertCircle, Check, Info, LoaderCircle, X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
+import { useI18n } from "@/i18n";
 import { useLauncher } from "@/state/LauncherContext";
 
 export function Button({ children, variant = "primary", loading, className = "", disabled, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -24,10 +25,11 @@ export function EmptyState({ icon, title, description, action }: { icon: ReactNo
 }
 
 export function Modal({ title, description, children, onClose, wide = false, size }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean; size?: "normal" | "wide" | "browser" | "viewer" }) {
+  const { t } = useI18n();
   const sizing = size === "viewer" ? "modal-viewer" : size === "browser" ? "modal-browser" : size === "wide" || wide ? "modal-wide" : "";
   return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className={`modal ${sizing}`} role="dialog" aria-modal="true" aria-label={title}>
-      <header><div><h2>{title}</h2>{description ? <p>{description}</p> : null}</div><Button variant="ghost" className="icon-button" onClick={onClose} aria-label="Fermer"><X size={20} /></Button></header>
+      <header><div><h2>{title}</h2>{description ? <p>{description}</p> : null}</div><Button variant="ghost" className="icon-button" onClick={onClose} aria-label={t("common.close")}><X size={20} /></Button></header>
       {children}
     </section>
   </div>;
@@ -44,12 +46,14 @@ export function Toggle({ checked, onChange, label, disabled = false, hint }: { c
 
 export function Toasts() {
   const { toasts, dismissToast } = useLauncher();
+  const { t } = useI18n();
   return <div className="toasts" aria-live="polite">{toasts.map((toast) => <div className={`toast toast-${toast.kind}`} key={toast.id}>
     {toast.kind === "success" ? <Check size={18} /> : toast.kind === "error" ? <AlertCircle size={18} /> : <Info size={18} />}
-    <span>{toast.message}</span><button onClick={() => dismissToast(toast.id)} aria-label="Fermer"><X size={15} /></button>
+    <span>{toast.message}</span><button onClick={() => dismissToast(toast.id)} aria-label={t("common.close")}><X size={15} /></button>
   </div>)}</div>;
 }
 
 export function LoadingScreen() {
-  return <div className="loading-screen"><BrandMark large /><LoaderCircle className="spin" size={26} /><span>Préparation de XalLauncher…</span></div>;
+  const { t } = useI18n();
+  return <div className="loading-screen"><BrandMark large /><LoaderCircle className="spin" size={26} /><span>{t("app.loading")}</span></div>;
 }
