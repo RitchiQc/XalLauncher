@@ -62,7 +62,7 @@ beforeEach(() => {
   mocks.content.mockResolvedValue(screenshots);
   mocks.contentPath.mockImplementation(async (_id: string, _kind: string, fileName: string) => `C:/shots/${fileName}`);
   mocks.deleteContent.mockResolvedValue(undefined);
-  mocks.checkContentUpdates.mockResolvedValue([]);
+  mocks.checkContentUpdates.mockResolvedValue({ updates: [], skipped: [] });
   mocks.applyContentUpdates.mockResolvedValue({ updated: [], failed: [] });
   mocks.confirmAction.mockResolvedValue(true);
   mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
@@ -90,7 +90,7 @@ describe("ContentPanel", () => {
 
   it("n’affiche le bouton de mise à jour que pour les mods concernés", async () => {
     mocks.content.mockResolvedValue(mods);
-    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate]);
+    mocks.checkContentUpdates.mockResolvedValue({ updates: [sodiumUpdate], skipped: [] });
     render(<ContentPanel instance={{ ...instance, id: "instance-mods-1" }} kind="mod" />);
 
     expect(await screen.findByText("Sodium")).toBeInTheDocument();
@@ -101,7 +101,7 @@ describe("ContentPanel", () => {
 
   it("met à jour uniquement le mod sélectionné", async () => {
     mocks.content.mockResolvedValue(mods);
-    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate]);
+    mocks.checkContentUpdates.mockResolvedValue({ updates: [sodiumUpdate], skipped: [] });
     mocks.applyContentUpdates.mockResolvedValue({ updated: ["Sodium"], failed: [] });
     render(<ContentPanel instance={{ ...instance, id: "instance-mods-2" }} kind="mod" />);
 
@@ -117,7 +117,7 @@ describe("ContentPanel", () => {
 
   it("demande confirmation avant de tout mettre à jour", async () => {
     mocks.content.mockResolvedValue(mods);
-    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate, lithiumUpdate]);
+    mocks.checkContentUpdates.mockResolvedValue({ updates: [sodiumUpdate, lithiumUpdate], skipped: [] });
     mocks.applyContentUpdates.mockResolvedValue({ updated: ["Sodium", "Lithium"], failed: [] });
     render(<ContentPanel instance={{ ...instance, id: "instance-mods-3" }} kind="mod" />);
 
@@ -128,5 +128,32 @@ describe("ContentPanel", () => {
       { fileName: "sodium.jar", projectId: "sodium", provider: "modrinth", versionId: "new" },
       { fileName: "lithium.jar", projectId: "lithium", provider: "modrinth", versionId: "newer" },
     ]));
+  });
+
+  it("regroupe en haut les contenus à mettre à jour", async () => {
+    mocks.content.mockResolvedValue([mods[1], mods[0]]);
+    mocks.checkContentUpdates.mockResolvedValue({ updates: [sodiumUpdate], skipped: [] });
+    render(<ContentPanel instance={{ ...instance, id: "instance-mods-4" }} kind="mod" />);
+
+    await screen.findByText("Sodium");
+    await waitFor(() => {
+      const titles = Array.from(document.querySelectorAll(".content-list .content-info strong")).map((node) => node.textContent);
+      expect(titles).toEqual(["Sodium", "Lithium"]);
+    });
+    expect(document.querySelector(".content-row-update .content-info strong")?.textContent).toBe("Sodium");
+  });
+
+  it("liste les contenus non vérifiés avec leur raison", async () => {
+    mocks.content.mockResolvedValue(mods);
+    mocks.checkContentUpdates.mockResolvedValue({
+      updates: [],
+      skipped: [{ fileName: "manual.jar", reason: "unidentified" }],
+    });
+    render(<ContentPanel instance={{ ...instance, id: "instance-mods-5" }} kind="mod" />);
+
+    const note = await screen.findByText("1 contenu(s) non vérifié(s)");
+    const title = note.closest("p")?.getAttribute("title") ?? "";
+    expect(title).toContain("manual.jar");
+    expect(title).toContain("non identifié");
   });
 });

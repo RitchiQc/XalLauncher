@@ -38,7 +38,7 @@ struct ResolvedMatch {
     provider: Option<String>,
 }
 
-fn hashes_for(state: &crate::AppState, path: &Path) -> Result<FileHashes> {
+pub(crate) fn hashes_for(state: &crate::AppState, path: &Path) -> Result<FileHashes> {
     let metadata = std::fs::metadata(path)?;
     if let Ok(cache) = state.hash_cache.lock() {
         if let Some(entry) = cache.get(path) {

@@ -100,7 +100,7 @@ pub async fn search_modrinth(
         .collect())
 }
 
-fn loader_name(loader: Loader) -> &'static str {
+pub(crate) fn loader_name(loader: Loader) -> &'static str {
     match loader {
         Loader::Fabric => "fabric",
         Loader::Quilt => "quilt",
@@ -313,30 +313,6 @@ pub async fn list_modrinth_versions(
             .iter()
             .map(version_summary)
             .collect(),
-    )
-}
-
-/// Dernière version compatible avec l'instance (hors modpacks).
-pub(crate) async fn latest_compatible(
-    state: &crate::AppState,
-    instance_id: &str,
-    project_id: &str,
-) -> Result<Option<ModrinthVersion>> {
-    let instance = state.store.instance(instance_id)?;
-    let project: Value = get_json(
-        &state.client,
-        &format!("https://api.modrinth.com/v2/project/{project_id}"),
-    )
-    .await?;
-    let project_type = project["project_type"].as_str().unwrap_or("mod");
-    if project_type == "modpack" {
-        return Ok(None);
-    }
-    Ok(
-        compatible_versions(state, &instance, project_id, project_type)
-            .await?
-            .first()
-            .map(version_summary),
     )
 }
 

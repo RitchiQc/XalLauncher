@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { translateError } from "@/i18n/translate";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdate, ContentUpdateRequest, UpdateReport } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -50,7 +50,7 @@ export const api = {
   repairInstance: (id: string) => invoke<VerifyReport>("repair_instance", { id }),
   uploadSkin: (accountId: string, path: string, variant: "classic" | "slim") => invoke<Account>("upload_skin", { accountId, path, variant }),
   resetSkin: (accountId: string) => invoke<Account>("reset_skin", { accountId }),
-  checkContentUpdates: (instanceId: string, kind?: string) => invoke<ContentUpdate[]>("check_content_updates", { instanceId, kind: kind ?? null }),
+  checkContentUpdates: (instanceId: string, kind?: string) => invoke<ContentUpdateReport>("check_content_updates", { instanceId, kind: kind ?? null }),
   applyContentUpdates: (instanceId: string, updates: ContentUpdateRequest[]) => invoke<UpdateReport>("apply_content_updates", { instanceId, updates }),
   projectVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_modrinth_versions", { projectId, instanceId }),
   curseforgeVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_curseforge_versions", { projectId, instanceId }),

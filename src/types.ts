@@ -138,6 +138,17 @@ export interface UpdateReport {
   failed: UpdateFailure[];
 }
 
+export interface SkippedContent {
+  fileName: string;
+  reason: string;
+  message?: string;
+}
+
+export interface ContentUpdateReport {
+  updates: ContentUpdate[];
+  skipped: SkippedContent[];
+}
+
 export interface MinecraftVersion {
   id: string;
   kind: string;
