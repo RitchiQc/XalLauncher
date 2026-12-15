@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo } from "@/types";
+import { translateError } from "@/i18n/translate";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdate, ContentUpdateRequest, UpdateReport } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -47,6 +48,10 @@ export const api = {
   diagnoseCrash: (instanceId: string) => invoke<CrashReport>("diagnose_crash", { instanceId }),
   verifyInstance: (id: string) => invoke<VerifyReport>("verify_instance", { id }),
   repairInstance: (id: string) => invoke<VerifyReport>("repair_instance", { id }),
+  uploadSkin: (accountId: string, path: string, variant: "classic" | "slim") => invoke<Account>("upload_skin", { accountId, path, variant }),
+  resetSkin: (accountId: string) => invoke<Account>("reset_skin", { accountId }),
+  checkContentUpdates: (instanceId: string) => invoke<ContentUpdate[]>("check_content_updates", { instanceId }),
+  applyContentUpdates: (instanceId: string, updates: ContentUpdateRequest[]) => invoke<UpdateReport>("apply_content_updates", { instanceId, updates }),
   projectVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_modrinth_versions", { projectId, instanceId }),
   curseforgeVersions: (projectId: string, instanceId: string) => invoke<ModrinthVersion[]>("list_curseforge_versions", { projectId, instanceId }),
   installProject: (projectId: string, instanceId: string, versionId: string) => invoke<ContentEntry>("install_modrinth_project", { projectId, instanceId, versionId }),
@@ -80,6 +85,13 @@ export const api = {
 
 export function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
+  if (error && typeof error === "object" && "message" in error) {
+    const payload = error as { code?: unknown; message: unknown };
+    if (typeof payload.message === "string") {
+      if (typeof payload.code === "string" && payload.code) return translateError(payload.code, payload.message);
+      return payload.message;
+    }
+  }
   if (error instanceof Error) return error.message;
-  return "Une erreur inattendue est survenue";
+  return translateError("unexpected", "Une erreur inattendue est survenue");
 }

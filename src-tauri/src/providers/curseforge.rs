@@ -612,6 +612,52 @@ pub async fn list_curseforge_versions(
         .collect())
 }
 
+/// Dernière version compatible, hors modpacks et projets non distribuables par l'API.
+pub(crate) async fn latest_compatible(
+    state: &crate::AppState,
+    instance_id: &str,
+    project_id: &str,
+) -> Result<Option<ModrinthVersion>> {
+    let key = api_key()?;
+    let project_id = numeric_id(project_id, "Identifiant du projet CurseForge")?;
+    let instance = state.store.instance(instance_id)?;
+    let project: ModResponse = cf_json(
+        &state.client,
+        &key,
+        &format!("{API}/mods/{project_id}"),
+        "Projet CurseForge",
+    )
+    .await?;
+    let project_type = project_type_from_class(project.data.class_id, "mod");
+    if project_type == "modpack" || project.data.allow_mod_distribution == Some(false) {
+        return Ok(None);
+    }
+    let mut params = vec![
+        ("gameVersion", instance.version_id.clone()),
+        ("index", "0".to_string()),
+        ("pageSize", "50".to_string()),
+    ];
+    if project_type == "mod" {
+        if let Some(loader) = loader_type(instance.loader) {
+            params.push(("modLoaderType", loader.to_string()));
+        }
+    }
+    let files: FilesResponse = cf_query(
+        &state.client,
+        &key,
+        &format!("/mods/{project_id}/files"),
+        &params,
+        "Versions CurseForge",
+    )
+    .await?;
+    Ok(files
+        .data
+        .into_iter()
+        .filter(|file| file_matches_instance(file, &instance, &project_type))
+        .map(|file| version_summary(&file))
+        .next())
+}
+
 async fn project_version(
     state: &crate::AppState,
     key: &str,
@@ -852,6 +898,16 @@ pub async fn install_curseforge_project(
     version_id: Option<String>,
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
+) -> Result<ContentEntry> {
+    install_curseforge(project_id, instance_id, version_id, app, &state).await
+}
+
+pub(crate) async fn install_curseforge(
+    project_id: String,
+    instance_id: String,
+    version_id: Option<String>,
+    app: AppHandle,
+    state: &crate::AppState,
 ) -> Result<ContentEntry> {
     let key = api_key()?;
     let project_id = numeric_id(&project_id, "Identifiant du projet CurseForge")?;

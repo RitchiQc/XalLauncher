@@ -25,9 +25,11 @@ mod pack_index;
 mod providers;
 mod secrets;
 mod servers;
+mod skins;
 mod storage;
 mod store;
 mod transfer;
+mod updates;
 mod verify;
 mod versions;
 mod zip_remote;
@@ -93,6 +95,8 @@ pub fn run() {
             auth::remove_account,
             auth::refresh_account,
             auth::set_active_cape,
+            skins::upload_skin,
+            skins::reset_skin,
             versions::list_versions,
             versions::list_loader_versions,
             instances::list_instances,
@@ -150,6 +154,8 @@ pub fn run() {
             crash::diagnose_crash,
             verify::verify_instance,
             verify::repair_instance,
+            updates::check_content_updates,
+            updates::apply_content_updates,
             modpacks::import_modrinth_pack,
             modpacks::install_modrinth_modpack,
         ])

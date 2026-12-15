@@ -54,9 +54,12 @@ export function ImportInstanceDialog({ onClose, onImported }: { onClose: () => v
       <div className="format-row"><span className="format-badge">.mrpack</span><div><strong>Modrinth</strong><small>Mods, configs, resource packs et shaders. Un pack exporté par XalLauncher restaure aussi ses réglages (RAM, résolution, JVM, modules).</small></div></div>
       <div className="format-row"><span className="format-badge">.zip</span><div><strong>CurseForge</strong><small>Modpack avec <code>manifest.json</code> : les fichiers sont téléchargés via l’API CurseForge. Une clé API personnelle est requise si le pack contient des fichiers.</small></div></div>
       <div className="format-row"><span className="format-badge">.zip</span><div><strong>Prism Launcher / MultiMC</strong><small>Archive d’instance ou dossier contenant <code>mmc-pack.json</code> : mods, configs, mondes et réglages.</small></div></div>
+      <div className="format-row"><span className="format-badge">dossier</span><div><strong>ATLauncher</strong><small>Dossier d’instance avec <code>instance.json</code> : version Minecraft, modloader et contenu de jeu.</small></div></div>
+      <div className="format-row"><span className="format-badge">dossier</span><div><strong>FTB App</strong><small>Dossier <code>.ftba/instances/&lt;id&gt;</code> : version et modloader lus dans <code>logs/latest.log</code> (lancez le pack une fois dans FTB App).</small></div></div>
+      <div className="format-row"><span className="format-badge">dossier</span><div><strong>.minecraft brut</strong><small>Dossier avec <code>launcher_profiles.json</code> ou <code>versions/</code> : mods, configs, mondes, options et serveurs (jamais les bibliothèques ni les assets).</small></div></div>
     </div>
     <details className="format-help"><summary>Formats non pris en charge</summary>
-      <p>ATLauncher, FTB, Technic et un dossier <code>.minecraft</code> brut ne sont pas reconnus.</p>
+      <p>Les packs Technic (<code>bin/modpack.jar</code>) ne sont pas reconnus : importez le dossier <code>.minecraft</code> de l’instance.</p>
     </details>
     {busy ? <div className="panel-loading"><LoaderCircle className="spin" />{busyLabel} Les téléchargements peuvent prendre plusieurs minutes.</div> : null}
     {error ? <div className="form-error field-full" role="alert"><AlertCircle size={17} /><span>{error}</span></div> : null}

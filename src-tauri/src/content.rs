@@ -401,7 +401,7 @@ pub(crate) fn import_many(
             Ok(entry) => summary.imported.push(entry),
             Err(error) => summary.failed.push(ImportFailure {
                 file_name,
-                message: error.0,
+                message: error.message,
             }),
         }
     }

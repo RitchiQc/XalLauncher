@@ -924,9 +924,12 @@ pub fn stop_game(id: String, state: tauri::State<'_, crate::AppState>) -> Result
         .processes
         .lock()
         .map_err(|_| AppError::new("Verrou du processus invalide"))?;
-    let child = processes
-        .get(&id)
-        .ok_or_else(|| AppError::new("Cette instance n’est pas en cours d’exécution"))?;
+    let child = processes.get(&id).ok_or_else(|| {
+        AppError::coded(
+            "notRunning",
+            "Cette instance n’est pas en cours d’exécution",
+        )
+    })?;
     child
         .lock()
         .map_err(|_| AppError::new("Verrou du processus invalide"))?

@@ -104,7 +104,7 @@ impl Store {
         self.instances()?
             .into_iter()
             .find(|item| item.id == id)
-            .ok_or_else(|| AppError::new("Instance introuvable"))
+            .ok_or_else(|| AppError::coded("instanceNotFound", "Instance introuvable"))
     }
     pub fn servers(&self) -> Result<Vec<ServerEntry>> {
         self.read("servers.json", Vec::new())

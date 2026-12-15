@@ -641,7 +641,7 @@ pub async fn valid_token(state: &crate::AppState, account_id: &str) -> Result<(A
         .accounts()?
         .into_iter()
         .find(|item| item.id == account_id)
-        .ok_or_else(|| AppError::new("Compte Minecraft introuvable"))?;
+        .ok_or_else(|| AppError::coded("accountNotFound", "Compte Minecraft introuvable"))?;
     let credentials = read_credentials(account_id)?;
     if credentials.expires_at > Utc::now() + Duration::seconds(60) {
         return Ok((account, credentials.minecraft_token));
@@ -678,7 +678,14 @@ pub async fn refresh_account(
     account_id: String,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Account> {
-    let (_, token) = valid_token(&state, &account_id).await?;
+    refresh_account_inner(&state, &account_id).await
+}
+
+pub(crate) async fn refresh_account_inner(
+    state: &crate::AppState,
+    account_id: &str,
+) -> Result<Account> {
+    let (_, token) = valid_token(state, account_id).await?;
     let account = fetch_profile(&state.client, &token).await?;
     let mut accounts = state.store.accounts()?;
     let stored = accounts

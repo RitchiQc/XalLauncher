@@ -100,6 +100,12 @@ fn detect(archive: &mut ZipArchive<fs::File>) -> Result<(Format, String)> {
     if let Some((_, prefix)) = find_marker(&names, "mmc-pack.json") {
         return Ok((Format::Prism, prefix));
     }
+    if names
+        .iter()
+        .any(|name| name == "bin/modpack.jar" || name.ends_with("/bin/modpack.jar"))
+    {
+        return Ok((Format::Technic, String::new()));
+    }
     if let Some((_, prefix)) = find_marker(&names, "xallauncher.json") {
         return Ok((Format::XalLauncher, prefix));
     }
@@ -272,6 +278,9 @@ pub async fn import_instance(
                 warnings,
             })
         }
+        Format::Technic => Err(AppError::new(
+            "Les packs Technic ne sont pas pris en charge : importez le dossier .minecraft de l’instance ou un export Modrinth/CurseForge.",
+        )),
         Format::Unknown => Err(unknown_error()),
     }
 }
@@ -285,10 +294,19 @@ pub async fn import_instance_folder(
     if !path.is_dir() {
         return Err(AppError::new("Le dossier à importer est introuvable"));
     }
+    let format = detect_folder_format(&path);
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || import_prism_folder(&store, &path, name))
-        .await
-        .map_err(|error| AppError::new(error.to_string()))?
+    tokio::task::spawn_blocking(move || match format {
+        FolderFormat::Prism => import_prism_folder(&store, &path, name),
+        FolderFormat::AtLauncher => import_atlauncher_folder(&store, &path, name),
+        FolderFormat::Ftb => import_ftb_folder(&store, &path, name),
+        FolderFormat::Minecraft => import_minecraft_folder(&store, &path, name),
+        FolderFormat::Unknown => Err(AppError::new(
+            "Dossier non reconnu : aucun marqueur Prism (mmc-pack.json), ATLauncher (instance.json), FTB App ni .minecraft (launcher_profiles.json / versions).",
+        )),
+    })
+    .await
+    .map_err(|error| AppError::new(error.to_string()))?
 }
 
 fn import_prism_archive(
@@ -613,6 +631,463 @@ fn parse_instance_cfg(content: &str) -> PrismConfig {
     config
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AtLauncherLoaderInfo {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AtLauncherLauncherInfo {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    loader_version: Option<AtLauncherLoaderInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AtLauncherInstanceFile {
+    id: String,
+    #[serde(default)]
+    launcher: Option<AtLauncherLauncherInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FtbInstanceFile {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    min_memory: Option<u32>,
+    #[serde(default)]
+    max_memory: Option<u32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FolderFormat {
+    Prism,
+    AtLauncher,
+    Ftb,
+    Minecraft,
+    Unknown,
+}
+
+fn detect_folder_format(path: &Path) -> FolderFormat {
+    if path.join("mmc-pack.json").is_file() {
+        return FolderFormat::Prism;
+    }
+    if let Ok(content) = fs::read_to_string(path.join("instance.json")) {
+        if let Ok(value) = serde_json::from_str::<Value>(&content) {
+            if value
+                .get("launcher")
+                .is_some_and(|launcher| launcher.is_object())
+            {
+                return FolderFormat::AtLauncher;
+            }
+            if value.get("packID").is_some() || value.get("versionID").is_some() {
+                return FolderFormat::Ftb;
+            }
+        }
+    }
+    if path.join("launcher_profiles.json").is_file() || path.join("versions").is_dir() {
+        return FolderFormat::Minecraft;
+    }
+    FolderFormat::Unknown
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Instance importée")
+        .to_string()
+}
+
+fn empty_warning(imported: u64) -> Vec<String> {
+    if imported == 0 {
+        vec!["Aucun fichier de jeu n’a été trouvé dans le dossier".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn loader_from_label(label: &str) -> Option<Loader> {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "forge" => Some(Loader::Forge),
+        "neoforge" => Some(Loader::Neoforge),
+        "fabric" => Some(Loader::Fabric),
+        "quilt" => Some(Loader::Quilt),
+        _ => None,
+    }
+}
+
+/// Forge attend `1.20.1-47.2.0`, NeoForge `21.1.72` : normalise sans dupliquer le préfixe.
+fn loader_version_for(loader: Loader, minecraft: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let value = match loader {
+        Loader::Forge => {
+            if raw.starts_with(&format!("{minecraft}-")) {
+                raw.to_string()
+            } else {
+                format!("{minecraft}-{raw}")
+            }
+        }
+        Loader::Neoforge => raw
+            .strip_prefix(&format!("{minecraft}-"))
+            .unwrap_or(raw)
+            .to_string(),
+        _ => raw.to_string(),
+    };
+    crate::instances::valid_version(&value).then_some(value)
+}
+
+/// Ligne de journal Minecraft : `Loading Minecraft 1.20.1 with Fabric Loader 0.15.0`.
+fn parse_loading_line(log: &str) -> Option<(String, Loader, Option<String>)> {
+    for line in log.lines() {
+        let Some(index) = line.find("Loading Minecraft ") else {
+            continue;
+        };
+        let rest = &line[index + "Loading Minecraft ".len()..];
+        let minecraft = rest.split_whitespace().next()?.trim().to_string();
+        if !crate::instances::valid_version(&minecraft) {
+            continue;
+        }
+        let remain = rest[minecraft.len()..].trim();
+        let Some(loader_part) = remain.strip_prefix("with ") else {
+            return Some((minecraft, Loader::Vanilla, None));
+        };
+        let words: Vec<&str> = loader_part.split_whitespace().collect();
+        let (Some(label), Some(raw)) = (words.first(), words.last()) else {
+            continue;
+        };
+        if let Some(loader) = loader_from_label(label) {
+            return Some((
+                minecraft.clone(),
+                loader,
+                loader_version_for(loader, &minecraft, raw),
+            ));
+        }
+        return Some((minecraft, Loader::Vanilla, None));
+    }
+    None
+}
+
+fn resolve_minecraft_profile(path: &Path, id: &str) -> Option<(String, Loader, Option<String>)> {
+    let version_json =
+        fs::read_to_string(path.join("versions").join(id).join(format!("{id}.json")))
+            .ok()
+            .and_then(|content| serde_json::from_str::<Value>(&content).ok());
+    let minecraft = version_json
+        .as_ref()
+        .and_then(|value| value["inheritsFrom"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| id.to_string());
+    if !crate::instances::valid_version(&minecraft) {
+        return None;
+    }
+    let lower = id.to_ascii_lowercase();
+    let loader = if lower.contains("fabric-loader") {
+        Loader::Fabric
+    } else if lower.contains("quilt-loader") {
+        Loader::Quilt
+    } else if lower.contains("neoforge") {
+        Loader::Neoforge
+    } else if lower.contains("forge") {
+        Loader::Forge
+    } else {
+        Loader::Vanilla
+    };
+    if loader == Loader::Vanilla {
+        return Some((minecraft, Loader::Vanilla, None));
+    }
+    let raw = match loader {
+        Loader::Fabric => id.strip_prefix("fabric-loader-"),
+        Loader::Quilt => id.strip_prefix("quilt-loader-"),
+        Loader::Forge => id.strip_prefix(&format!("{minecraft}-forge-")),
+        Loader::Neoforge => id.strip_prefix("neoforge-"),
+        Loader::Vanilla | Loader::Horizon => None,
+    }?;
+    let raw = raw.strip_suffix(&format!("-{minecraft}")).unwrap_or(raw);
+    let version = loader_version_for(loader, &minecraft, raw)?;
+    Some((minecraft, loader, Some(version)))
+}
+
+fn version_rank(id: &str) -> Vec<u64> {
+    id.split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn minecraft_target(path: &Path) -> Result<(String, Loader, Option<String>)> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(content) = fs::read_to_string(path.join("launcher_profiles.json")) {
+        if let Ok(value) = serde_json::from_str::<Value>(&content) {
+            let mut entries: Vec<(&String, &Value)> = value["profiles"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .collect();
+            entries.sort_by(|left, right| {
+                right.1["lastUsed"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(left.1["lastUsed"].as_str().unwrap_or(""))
+            });
+            for (_, profile) in entries {
+                if let Some(id) = profile["lastVersionId"].as_str() {
+                    candidates.push(id.to_string());
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        if let Ok(entries) = fs::read_dir(path.join("versions")) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    candidates.push(entry.file_name().to_string_lossy().to_string());
+                }
+            }
+            // Ordre déterministe : version la plus récente d'abord (comparaison numérique).
+            candidates.sort_by(|left, right| {
+                version_rank(right)
+                    .cmp(&version_rank(left))
+                    .then_with(|| right.cmp(left))
+            });
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|id| resolve_minecraft_profile(path, id))
+        .ok_or_else(|| {
+            AppError::new(
+                "Version Minecraft introuvable : le dossier ne contient ni launcher_profiles.json ni versions/.",
+            )
+        })
+}
+
+fn ftb_target(path: &Path) -> Result<(String, Loader, Option<String>)> {
+    for log in ["latest.log", "debug.log"] {
+        if let Ok(content) = fs::read_to_string(path.join("logs").join(log)) {
+            if let Some(target) = parse_loading_line(&content) {
+                return Ok(target);
+            }
+        }
+    }
+    Err(AppError::new(
+        "Version Minecraft introuvable : lancez le pack une fois dans FTB App pour générer logs/latest.log, puis réimportez le dossier.",
+    ))
+}
+
+fn copy_file_with_cap(
+    source: &Path,
+    target: &Path,
+    imported: &mut u64,
+    total: &mut u64,
+) -> Result<()> {
+    let size = fs::metadata(source)?.len();
+    *total = total.saturating_add(size);
+    if *total > MAX_TOTAL_BYTES {
+        return Err(AppError::new(
+            "Cette instance dépasse la taille maximale autorisée (32 Go)",
+        ));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, target)?;
+    *imported += 1;
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path, imported: &mut u64, total: &mut u64) -> Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            copy_tree(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                imported,
+                total,
+            )?;
+        } else if file_type.is_file() {
+            copy_file_with_cap(
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                imported,
+                total,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+const IMPORTED_CONTENT: [&str; 8] = [
+    "mods",
+    "config",
+    "resourcepacks",
+    "shaderpacks",
+    "saves",
+    "defaultconfigs",
+    "kubejs",
+    "scripts",
+];
+
+/// Copie uniquement le contenu de jeu (jamais `versions/`, `libraries/`, caches ou sauvegardes du launcher).
+fn copy_game_content(
+    source_root: &Path,
+    destination: &Path,
+    imported: &mut u64,
+    total: &mut u64,
+) -> Result<()> {
+    for folder in IMPORTED_CONTENT {
+        let from = source_root.join(folder);
+        if from.is_dir() {
+            copy_tree(&from, &destination.join(folder), imported, total)?;
+        }
+    }
+    for file in ["options.txt", "servers.dat"] {
+        let from = source_root.join(file);
+        if from.is_file() {
+            copy_file_with_cap(&from, &destination.join(file), imported, total)?;
+        }
+    }
+    Ok(())
+}
+
+fn import_atlauncher_folder(
+    store: &Store,
+    path: &Path,
+    custom_name: Option<String>,
+) -> Result<ImportReport> {
+    let content = fs::read_to_string(path.join("instance.json"))?;
+    let file: AtLauncherInstanceFile = serde_json::from_str(&content)
+        .map_err(|_| AppError::new("instance.json ATLauncher invalide"))?;
+    let version_id = file.id.trim().to_string();
+    if !crate::instances::valid_version(&version_id) {
+        return Err(AppError::new(
+            "Version Minecraft invalide dans instance.json ATLauncher",
+        ));
+    }
+    let launcher = file.launcher.unwrap_or_default();
+    let (loader, loader_version) = launcher
+        .loader_version
+        .as_ref()
+        .and_then(|info| {
+            loader_from_label(&info.kind).map(|loader| {
+                let version = info
+                    .version
+                    .as_deref()
+                    .and_then(|raw| loader_version_for(loader, &version_id, raw));
+                (loader, version)
+            })
+        })
+        .unwrap_or((Loader::Vanilla, None));
+    let name = custom_name
+        .filter(|value| !value.trim().is_empty())
+        .or(launcher.name)
+        .unwrap_or_else(|| folder_name(path));
+    let instance = build_instance(
+        name,
+        version_id,
+        loader,
+        loader_version,
+        PrismConfig::default(),
+    );
+    let game_dir = store.game_dir(&instance.id);
+    fs::create_dir_all(&game_dir)?;
+    let (mut imported, mut total) = (0_u64, 0_u64);
+    if let Err(error) = copy_game_content(path, &game_dir, &mut imported, &mut total) {
+        let _ = fs::remove_dir_all(store.instance_dir(&instance.id));
+        return Err(error);
+    }
+    let instance = register_instance(store, instance)?;
+    Ok(ImportReport {
+        instance,
+        format: "ATLauncher".into(),
+        imported_files: imported,
+        warnings: empty_warning(imported),
+    })
+}
+
+fn import_ftb_folder(
+    store: &Store,
+    path: &Path,
+    custom_name: Option<String>,
+) -> Result<ImportReport> {
+    let info: FtbInstanceFile = fs::read_to_string(path.join("instance.json"))
+        .ok()
+        .and_then(|content| serde_json::from_str(&content).ok())
+        .unwrap_or_default();
+    let (version_id, loader, loader_version) = ftb_target(path)?;
+    let name = custom_name
+        .filter(|value| !value.trim().is_empty())
+        .or(info.name)
+        .unwrap_or_else(|| folder_name(path));
+    let config = PrismConfig {
+        min_memory: info.min_memory,
+        max_memory: info.max_memory,
+        ..PrismConfig::default()
+    };
+    let instance = build_instance(name, version_id, loader, loader_version, config);
+    let game_dir = store.game_dir(&instance.id);
+    fs::create_dir_all(&game_dir)?;
+    let (mut imported, mut total) = (0_u64, 0_u64);
+    if let Err(error) = copy_game_content(path, &game_dir, &mut imported, &mut total) {
+        let _ = fs::remove_dir_all(store.instance_dir(&instance.id));
+        return Err(error);
+    }
+    let instance = register_instance(store, instance)?;
+    Ok(ImportReport {
+        instance,
+        format: "FTB App".into(),
+        imported_files: imported,
+        warnings: empty_warning(imported),
+    })
+}
+
+fn import_minecraft_folder(
+    store: &Store,
+    path: &Path,
+    custom_name: Option<String>,
+) -> Result<ImportReport> {
+    let (version_id, loader, loader_version) = minecraft_target(path)?;
+    let name = custom_name
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| folder_name(path));
+    let instance = build_instance(
+        name,
+        version_id,
+        loader,
+        loader_version,
+        PrismConfig::default(),
+    );
+    let game_dir = store.game_dir(&instance.id);
+    fs::create_dir_all(&game_dir)?;
+    let (mut imported, mut total) = (0_u64, 0_u64);
+    if let Err(error) = copy_game_content(path, &game_dir, &mut imported, &mut total) {
+        let _ = fs::remove_dir_all(store.instance_dir(&instance.id));
+        return Err(error);
+    }
+    let instance = register_instance(store, instance)?;
+    Ok(ImportReport {
+        instance,
+        format: "Minecraft".into(),
+        imported_files: imported,
+        warnings: empty_warning(imported),
+    })
+}
+
 fn build_instance(
     name: String,
     version_id: String,
@@ -809,5 +1284,212 @@ mod tests {
         .unwrap();
         let error = import_prism_folder(&store, directory.path(), None).unwrap_err();
         assert!(error.to_string().contains("CurseForge"));
+    }
+
+    fn test_store(root: &Path) -> Store {
+        fs::create_dir_all(root).unwrap();
+        Store::temporary(root)
+    }
+
+    #[test]
+    fn detects_launcher_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let atl = directory.path().join("atl");
+        fs::create_dir_all(&atl).unwrap();
+        fs::write(
+            atl.join("instance.json"),
+            r#"{"id":"1.20.1","launcher":{"name":"X"}}"#,
+        )
+        .unwrap();
+        assert_eq!(detect_folder_format(&atl), FolderFormat::AtLauncher);
+
+        let ftb = directory.path().join("ftb");
+        fs::create_dir_all(&ftb).unwrap();
+        fs::write(
+            ftb.join("instance.json"),
+            r#"{"name":"X","packID":130,"versionID":2279}"#,
+        )
+        .unwrap();
+        assert_eq!(detect_folder_format(&ftb), FolderFormat::Ftb);
+
+        let vanilla = directory.path().join("mc");
+        fs::create_dir_all(vanilla.join("versions/1.21.1")).unwrap();
+        assert_eq!(detect_folder_format(&vanilla), FolderFormat::Minecraft);
+
+        let prism = directory.path().join("prism");
+        fs::create_dir_all(&prism).unwrap();
+        fs::write(prism.join("mmc-pack.json"), "{}").unwrap();
+        assert_eq!(detect_folder_format(&prism), FolderFormat::Prism);
+
+        assert_eq!(
+            detect_folder_format(&directory.path().join("empty")),
+            FolderFormat::Unknown
+        );
+    }
+
+    #[test]
+    fn imports_atlauncher_folder_with_fake_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(&directory.path().join("store"));
+        let source = directory.path().join("ATL Pack");
+        fs::create_dir_all(source.join("mods")).unwrap();
+        fs::create_dir_all(source.join("config")).unwrap();
+        fs::write(source.join("mods/example.jar"), b"jar").unwrap();
+        fs::write(source.join("config/example.toml"), b"cfg").unwrap();
+        fs::write(
+            source.join("instance.json"),
+            r#"{"id":"1.20.1","launcher":{"name":"ATL Pack","loaderVersion":{"type":"Forge","version":"47.2.0"}}}"#,
+        )
+        .unwrap();
+
+        let report = import_atlauncher_folder(&store, &source, None).unwrap();
+        assert_eq!(report.format, "ATLauncher");
+        assert_eq!(report.instance.version_id, "1.20.1");
+        assert_eq!(report.instance.loader, Loader::Forge);
+        assert_eq!(
+            report.instance.loader_version.as_deref(),
+            Some("1.20.1-47.2.0")
+        );
+        assert_eq!(report.instance.name, "ATL Pack");
+        assert_eq!(report.imported_files, 2);
+        assert!(store
+            .game_dir(&report.instance.id)
+            .join("mods/example.jar")
+            .is_file());
+        assert!(store.instance(&report.instance.id).is_ok());
+    }
+
+    #[test]
+    fn imports_ftb_app_folder_using_the_log_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(&directory.path().join("store"));
+        let source = directory.path().join("FTB Pack");
+        fs::create_dir_all(source.join("mods")).unwrap();
+        fs::create_dir_all(source.join("logs")).unwrap();
+        fs::write(source.join("mods/example.jar"), b"jar").unwrap();
+        fs::write(
+            source.join("logs/latest.log"),
+            "[15:00:00] [main/INFO]: Loading Minecraft 1.20.1 with Fabric Loader 0.15.0\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("instance.json"),
+            r#"{"name":"FTB Pack","packID":130,"versionID":2279,"minMemory":2048,"maxMemory":6144}"#,
+        )
+        .unwrap();
+
+        let report = import_ftb_folder(&store, &source, None).unwrap();
+        assert_eq!(report.format, "FTB App");
+        assert_eq!(report.instance.version_id, "1.20.1");
+        assert_eq!(report.instance.loader, Loader::Fabric);
+        assert_eq!(report.instance.loader_version.as_deref(), Some("0.15.0"));
+        assert_eq!(report.instance.memory_max, 6144);
+        assert_eq!(report.imported_files, 1);
+    }
+
+    #[test]
+    fn rejects_ftb_folder_without_a_usable_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(&directory.path().join("store"));
+        let source = directory.path().join("FTB Pack");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("instance.json"), r#"{"name":"X","packID":1}"#).unwrap();
+        let error = import_ftb_folder(&store, &source, None).unwrap_err();
+        assert!(error.to_string().contains("FTB App"));
+    }
+
+    #[test]
+    fn imports_raw_minecraft_folder_from_launcher_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(&directory.path().join("store"));
+        let source = directory.path().join(".minecraft");
+        let version = source.join("versions/fabric-loader-0.15.0-1.20.1");
+        fs::create_dir_all(&version).unwrap();
+        fs::write(
+            version.join("fabric-loader-0.15.0-1.20.1.json"),
+            r#"{"id":"fabric-loader-0.15.0-1.20.1","inheritsFrom":"1.20.1"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("mods")).unwrap();
+        fs::write(source.join("mods/example.jar"), b"jar").unwrap();
+        fs::write(source.join("options.txt"), "renderDistance:12\n").unwrap();
+        fs::write(
+            source.join("launcher_profiles.json"),
+            r#"{"profiles":{"abc":{"lastVersionId":"fabric-loader-0.15.0-1.20.1","lastUsed":"2026-01-01T00:00:00Z"}}}"#,
+        )
+        .unwrap();
+
+        let report = import_minecraft_folder(&store, &source, Some("Mon pack".into())).unwrap();
+        assert_eq!(report.format, "Minecraft");
+        assert_eq!(report.instance.name, "Mon pack");
+        assert_eq!(report.instance.version_id, "1.20.1");
+        assert_eq!(report.instance.loader, Loader::Fabric);
+        assert_eq!(report.instance.loader_version.as_deref(), Some("0.15.0"));
+        assert_eq!(report.imported_files, 2);
+        let game = store.game_dir(&report.instance.id);
+        assert!(game.join("mods/example.jar").is_file());
+        assert!(game.join("options.txt").is_file());
+        assert!(!game.join("versions").exists());
+    }
+
+    #[test]
+    fn reads_a_single_vanilla_version_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join(".minecraft");
+        fs::create_dir_all(source.join("versions/1.21.1")).unwrap();
+        let target = minecraft_target(&source).unwrap();
+        assert_eq!(target, ("1.21.1".to_string(), Loader::Vanilla, None));
+    }
+
+    #[test]
+    fn picks_the_newest_version_folder_deterministically() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join(".minecraft");
+        for version in ["1.20.1", "1.21.1", "1.9"] {
+            fs::create_dir_all(source.join("versions").join(version)).unwrap();
+        }
+        let target = minecraft_target(&source).unwrap();
+        assert_eq!(target.0, "1.21.1");
+    }
+
+    #[test]
+    fn parses_loader_from_minecraft_logs() {
+        assert_eq!(
+            parse_loading_line("Loading Minecraft 1.20.1"),
+            Some(("1.20.1".to_string(), Loader::Vanilla, None))
+        );
+        assert_eq!(
+            parse_loading_line("INFO: Loading Minecraft 1.20.1 with Forge 47.2.0"),
+            Some((
+                "1.20.1".to_string(),
+                Loader::Forge,
+                Some("1.20.1-47.2.0".to_string())
+            ))
+        );
+        assert_eq!(
+            parse_loading_line("Loading Minecraft 1.21.1 with NeoForge 21.1.72"),
+            Some((
+                "1.21.1".to_string(),
+                Loader::Neoforge,
+                Some("21.1.72".to_string())
+            ))
+        );
+        assert_eq!(
+            parse_loading_line("Loading Minecraft 1.20.1 with Quilt Loader 0.23.1"),
+            Some((
+                "1.20.1".to_string(),
+                Loader::Quilt,
+                Some("0.23.1".to_string())
+            ))
+        );
+        assert_eq!(parse_loading_line("rien ici"), None);
+    }
+
+    #[test]
+    fn detects_technic_archives_for_a_clear_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let technic = directory.path().join("technic.zip");
+        write_zip(&technic, &[("bin/modpack.jar", "jar")]);
+        assert_eq!(format_of(&technic), Format::Technic);
     }
 }

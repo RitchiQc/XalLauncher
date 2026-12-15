@@ -18,6 +18,13 @@ export function translate(language: Language, key: MessageKey, params?: MessageP
   return interpolate(template, params);
 }
 
+/** Traduction d'une erreur backend par son code, avec repli sur le message français. */
+export function translateError(code: string, fallback: string): string {
+  const key = `errors.${code}` as MessageKey;
+  const value = t(key);
+  return value === key ? fallback : value;
+}
+
 /** Traduction hors composant (formatage, contexte, tests) dans la langue active. */
 export function t(key: MessageKey, params?: MessageParams): string {
   return translate(currentLanguage(), key, params);

@@ -17,6 +17,7 @@ pub(crate) enum Format {
     XalLauncher,
     Prism,
     CurseForge,
+    Technic,
     Unknown,
 }
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ShieldCheck, Wrench } from "lucide-react";
 import { Button, Modal } from "@/components/UI";
 import { useI18n } from "@/i18n";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { useLauncher } from "@/state/LauncherContext";
 import type { VerifyReport } from "@/types";
 
@@ -10,15 +10,17 @@ export function RepairDialog({ instanceId, horizon, onClose }: { instanceId: str
   const { t } = useI18n();
   const { perform } = useLauncher();
   const [report, setReport] = useState<VerifyReport>();
+  const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<"verify" | "repair">();
 
   useEffect(() => {
     if (horizon) return;
     let active = true;
     setBusy("verify");
+    setError(undefined);
     void api.verifyInstance(instanceId)
       .then((value) => { if (active) setReport(value); })
-      .catch(() => undefined)
+      .catch((failure) => { if (active) setError(errorMessage(failure)); })
       .finally(() => { if (active) setBusy(undefined); });
     return () => { active = false; };
   }, [instanceId, horizon]);
@@ -33,6 +35,7 @@ export function RepairDialog({ instanceId, horizon, onClose }: { instanceId: str
   return <Modal title={t("repair.title")} description={t("repair.description")} onClose={onClose}>
     {horizon ? <p className="muted">{t("repair.horizon")}</p> : <>
       {busy === "verify" ? <div className="panel-loading"><ShieldCheck className="spin" />{t("repair.verifying")}</div> : null}
+      {error ? <div className="form-error field-full" role="alert"><span>{t("repair.failed", { message: error })}</span></div> : null}
       {report ? <div className="repair-report">
         {report.missing === 0 && report.invalid === 0
           ? <p className="repair-ok"><Check size={16} />{t("repair.summaryOk", { checked: report.checked })}</p>

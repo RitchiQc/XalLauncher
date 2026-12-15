@@ -108,6 +108,36 @@ export interface HardwareInfo {
   recommendedMemoryMb: number;
 }
 
+export interface ContentUpdate {
+  folder: string;
+  fileName: string;
+  projectId: string;
+  projectTitle: string;
+  provider: ContentProvider;
+  currentVersion: string;
+  latestVersion: string;
+  latestNumber: string;
+  iconUrl?: string;
+}
+
+export interface ContentUpdateRequest {
+  fileName: string;
+  projectId: string;
+  provider: ContentProvider;
+  versionId: string;
+}
+
+export interface UpdateFailure {
+  projectId: string;
+  fileName: string;
+  message: string;
+}
+
+export interface UpdateReport {
+  updated: string[];
+  failed: UpdateFailure[];
+}
+
 export interface MinecraftVersion {
   id: string;
   kind: string;

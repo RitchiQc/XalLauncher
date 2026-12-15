@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dismissGcAdvice, gcAdvice } from "@/lib/gcAdvice";
 import { defaultModules } from "@/types";
 import type { GcScanReport, Instance } from "@/types";
@@ -69,5 +69,17 @@ describe("conseil GC", () => {
     expect(advice).not.toBeNull();
     dismissGcAdvice("inst", advice!.key);
     expect(gcAdvice(instance(), scan())).toBeNull();
+  });
+
+  it("réaffiche le conseil après expiration du report", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const advice = gcAdvice(instance(), scan());
+    expect(advice).not.toBeNull();
+    dismissGcAdvice("inst", advice!.key);
+    expect(gcAdvice(instance(), scan())).toBeNull();
+    vi.setSystemTime(new Date("2026-01-09T00:00:00Z"));
+    expect(gcAdvice(instance(), scan())).not.toBeNull();
+    vi.useRealTimers();
   });
 });

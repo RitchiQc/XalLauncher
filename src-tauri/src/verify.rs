@@ -168,7 +168,8 @@ fn report_from_base(store: &Store, instance: &Instance, base: &Value) -> VerifyR
 
 fn ensure_repairable(state: &crate::AppState, instance: &Instance) -> Result<()> {
     if instance.loader == Loader::Horizon {
-        return Err(AppError::new(
+        return Err(AppError::coded(
+            "horizonUnsupported",
             "La vérification ne s’applique pas aux instances Horizon",
         ));
     }
@@ -178,7 +179,8 @@ fn ensure_repairable(state: &crate::AppState, instance: &Instance) -> Result<()>
         .map_err(|_| AppError::new("Verrou du processus invalide"))?
         .contains_key(&instance.id)
     {
-        return Err(AppError::new(
+        return Err(AppError::coded(
+            "instanceRunning",
             "Arrêtez le jeu avant de vérifier cette instance",
         ));
     }
@@ -255,9 +257,10 @@ pub async fn repair_instance(
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_targets, inspect_assets};
+    use super::{collect_targets, inspect, inspect_assets};
     use crate::store::Store;
     use serde_json::json;
+    use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
@@ -295,5 +298,27 @@ mod tests {
         let (_directory, store) = store();
         let base = json!({ "assetIndex": { "id": "17" } });
         assert_eq!(inspect_assets(&store, &base), (0, 0));
+    }
+
+    #[test]
+    fn reports_missing_and_corrupted_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::at(directory.path().to_path_buf());
+        let library = store
+            .root()
+            .join("libraries/org/example/lib/1.0/lib-1.0.jar");
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        fs::write(&library, b"payload").unwrap();
+        let base = json!({
+            "id": "1.21.1",
+            "downloads": { "client": { "sha1": "a".repeat(40) } },
+            "libraries": [{ "name": "lib", "downloads": { "artifact": { "path": "org/example/lib/1.0/lib-1.0.jar", "sha1": "b".repeat(40) } } }],
+            "assetIndex": { "id": "17", "sha1": "c".repeat(40) }
+        });
+        let (checked, missing, invalid) = inspect(&store, &base);
+        assert_eq!(checked, 3);
+        assert_eq!(missing.len(), 2);
+        assert_eq!(invalid.len(), 1);
+        assert!(invalid[0].file.ends_with("lib-1.0.jar"));
     }
 }

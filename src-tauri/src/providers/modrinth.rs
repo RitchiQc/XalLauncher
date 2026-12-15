@@ -316,6 +316,30 @@ pub async fn list_modrinth_versions(
     )
 }
 
+/// Dernière version compatible avec l'instance (hors modpacks).
+pub(crate) async fn latest_compatible(
+    state: &crate::AppState,
+    instance_id: &str,
+    project_id: &str,
+) -> Result<Option<ModrinthVersion>> {
+    let instance = state.store.instance(instance_id)?;
+    let project: Value = get_json(
+        &state.client,
+        &format!("https://api.modrinth.com/v2/project/{project_id}"),
+    )
+    .await?;
+    let project_type = project["project_type"].as_str().unwrap_or("mod");
+    if project_type == "modpack" {
+        return Ok(None);
+    }
+    Ok(
+        compatible_versions(state, &instance, project_id, project_type)
+            .await?
+            .first()
+            .map(version_summary),
+    )
+}
+
 #[tauri::command]
 pub async fn install_modrinth_project(
     project_id: String,
@@ -323,6 +347,16 @@ pub async fn install_modrinth_project(
     version_id: Option<String>,
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
+) -> Result<ContentEntry> {
+    install_modrinth(project_id, instance_id, version_id, app, &state).await
+}
+
+pub(crate) async fn install_modrinth(
+    project_id: String,
+    instance_id: String,
+    version_id: Option<String>,
+    app: AppHandle,
+    state: &crate::AppState,
 ) -> Result<ContentEntry> {
     let mut visited = std::collections::HashSet::new();
     let mut jobs = Vec::new();
