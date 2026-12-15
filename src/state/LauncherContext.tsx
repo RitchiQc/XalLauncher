@@ -11,7 +11,7 @@ import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, GcPre
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
-  downloadConcurrency: 8, discordEnabled: false, discordShowInstance: true, autoUpdate: true, showHorizonOfficialServer: false,
+  downloadConcurrency: 8, discordEnabled: true, discordShowInstance: true, autoUpdate: true, showHorizonOfficialServer: false,
 };
 
 type Toast = { id: number; message: string; kind: "success" | "error" | "info" };

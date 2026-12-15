@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContentPanel } from "@/components/ContentPanel";
-import type { ContentEntry, Instance } from "@/types";
+import type { ContentEntry, ContentUpdate, Instance } from "@/types";
 
 const mocks = vi.hoisted(() => ({
   content: vi.fn(),
@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   deleteContent: vi.fn(),
   toggleContent: vi.fn(),
   importContents: vi.fn(),
+  checkContentUpdates: vi.fn(),
+  applyContentUpdates: vi.fn(),
   perform: vi.fn(),
   notify: vi.fn(),
   confirmAction: vi.fn(),
@@ -21,6 +23,8 @@ vi.mock("@/lib/api", () => ({
     deleteContent: mocks.deleteContent,
     toggleContent: mocks.toggleContent,
     importContents: mocks.importContents,
+    checkContentUpdates: mocks.checkContentUpdates,
+    applyContentUpdates: mocks.applyContentUpdates,
   },
   errorMessage: (error: unknown) => typeof error === "string" ? error : "Erreur",
 }));
@@ -40,12 +44,26 @@ const screenshots: ContentEntry[] = [
   { fileName: "2026-12-01_10.00.00.png", kind: "screenshot", enabled: true, size: 1024, modifiedAt: "2026-12-01T10:00:00Z" },
   { fileName: "2026-12-02_11.30.00.png", kind: "screenshot", enabled: true, size: 2048, modifiedAt: "2026-12-02T11:30:00Z" },
 ];
+const mods: ContentEntry[] = [
+  { fileName: "sodium.jar", kind: "mod", enabled: true, size: 2048, modifiedAt: "2026-12-01T10:00:00Z", projectId: "sodium", projectTitle: "Sodium", versionId: "old", provider: "modrinth" },
+  { fileName: "lithium.jar", kind: "mod", enabled: true, size: 1024, modifiedAt: "2026-12-02T11:30:00Z", projectId: "lithium", projectTitle: "Lithium", versionId: "same", provider: "modrinth" },
+];
+const sodiumUpdate: ContentUpdate = {
+  folder: "mods", fileName: "sodium.jar", projectId: "sodium", projectTitle: "Sodium", provider: "modrinth",
+  currentVersion: "old", latestVersion: "new", latestNumber: "0.6.1",
+};
+const lithiumUpdate: ContentUpdate = {
+  folder: "mods", fileName: "lithium.jar", projectId: "lithium", projectTitle: "Lithium", provider: "modrinth",
+  currentVersion: "same", latestVersion: "newer", latestNumber: "0.5.2",
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.content.mockResolvedValue(screenshots);
   mocks.contentPath.mockImplementation(async (_id: string, _kind: string, fileName: string) => `C:/shots/${fileName}`);
   mocks.deleteContent.mockResolvedValue(undefined);
+  mocks.checkContentUpdates.mockResolvedValue([]);
+  mocks.applyContentUpdates.mockResolvedValue({ updated: [], failed: [] });
   mocks.confirmAction.mockResolvedValue(true);
   mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
 });
@@ -68,5 +86,47 @@ describe("ContentPanel", () => {
 
     await waitFor(() => expect(mocks.deleteContent).toHaveBeenCalledWith("instance-1", "screenshot", screenshots[0].fileName));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("n’affiche le bouton de mise à jour que pour les mods concernés", async () => {
+    mocks.content.mockResolvedValue(mods);
+    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate]);
+    render(<ContentPanel instance={{ ...instance, id: "instance-mods-1" }} kind="mod" />);
+
+    expect(await screen.findByText("Sodium")).toBeInTheDocument();
+    expect(await screen.findAllByTitle("Mettre à jour")).toHaveLength(1);
+    expect(screen.getByText("0.6.1")).toBeInTheDocument();
+    expect(mocks.checkContentUpdates).toHaveBeenCalledWith("instance-mods-1", "mod");
+  });
+
+  it("met à jour uniquement le mod sélectionné", async () => {
+    mocks.content.mockResolvedValue(mods);
+    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate]);
+    mocks.applyContentUpdates.mockResolvedValue({ updated: ["Sodium"], failed: [] });
+    render(<ContentPanel instance={{ ...instance, id: "instance-mods-2" }} kind="mod" />);
+
+    fireEvent.click(await screen.findByTitle("Mettre à jour"));
+
+    await waitFor(() => expect(mocks.applyContentUpdates).toHaveBeenCalledWith("instance-mods-2", [
+      { fileName: "sodium.jar", projectId: "sodium", provider: "modrinth", versionId: "new" },
+    ]));
+    expect(mocks.applyContentUpdates).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTitle("Mettre à jour")).not.toBeInTheDocument());
+    expect(mocks.notify).toHaveBeenCalledWith("Sodium mis à jour", "success");
+  });
+
+  it("demande confirmation avant de tout mettre à jour", async () => {
+    mocks.content.mockResolvedValue(mods);
+    mocks.checkContentUpdates.mockResolvedValue([sodiumUpdate, lithiumUpdate]);
+    mocks.applyContentUpdates.mockResolvedValue({ updated: ["Sodium", "Lithium"], failed: [] });
+    render(<ContentPanel instance={{ ...instance, id: "instance-mods-3" }} kind="mod" />);
+
+    fireEvent.click(await screen.findByText("Tout mettre à jour (2)"));
+
+    await waitFor(() => expect(mocks.confirmAction).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.applyContentUpdates).toHaveBeenCalledWith("instance-mods-3", [
+      { fileName: "sodium.jar", projectId: "sodium", provider: "modrinth", versionId: "new" },
+      { fileName: "lithium.jar", projectId: "lithium", provider: "modrinth", versionId: "newer" },
+    ]));
   });
 });

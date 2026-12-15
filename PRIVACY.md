@@ -56,14 +56,14 @@ Le Logiciel contacte directement les services suivants, uniquement pour les fonc
 | Horizon (`dl.playhorizon.dev`) | Version et fichiers demandés | Registre et builds Horizon |
 | GitHub (`github.com`) | Version installée (requête du manifeste de mise à jour) | Vérification et téléchargement des mises à jour signées |
 | `mc-heads.net` puis `crafatar.com` | **UUID Minecraft dans l’URL** | Avatar de repli si la texture officielle est indisponible |
-| Discord (IPC local, `discord-ipc-0` à `discord-ipc-9`) | Nom de l’instance (masquable), loader et version Minecraft, horodatage de début ; **aucun jeton, aucune donnée de compte** | Rich Presence, uniquement si vous l’activez |
+| Discord (IPC local, `discord-ipc-0` à `discord-ipc-9`) | Nom de l’instance (masquable), loader et version Minecraft, horodatage de début ; **aucun jeton, aucune donnée de compte** | Rich Presence activé par défaut, désactivable à tout moment dans les paramètres |
 | Serveur Minecraft que vous rejoignez | Votre identité de jeu | Jouer en multijoueur |
 
 Nous ne contrôlons pas les politiques de confidentialité de ces tiers ; consultez-les (Microsoft, Mojang, Discord, Modrinth, CurseForge/Overwolf, GitHub, Adoptium). Si le Rich Presence est activé, votre statut est visible par les personnes autorisées par **vos** paramètres Discord.
 
 ## 5. Base légale et absence de profilage
 
-Les traitements locaux servent à exécuter le service que vous demandez (lancement du jeu, gestion des instances, mises à jour). Le Rich Presence Discord repose sur votre **consentement** : il est désactivé par défaut et se coupe dans `Paramètres > Discord`. Aucun profilage publicitaire, aucune décision automatisée, aucune vente de données.
+Les traitements locaux servent à exécuter le service que vous demandez (lancement du jeu, gestion des instances, mises à jour). Le Rich Presence Discord est activé par défaut et se désactive à tout moment dans `Paramètres > Discord`. Aucun profilage publicitaire, aucune décision automatisée, aucune vente de données.
 
 ## 6. Durée de conservation
 

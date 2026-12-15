@@ -201,7 +201,7 @@ impl Default for AppSettings {
             accent: "#8b5cf6".into(),
             reduced_motion: false,
             download_concurrency: 8,
-            discord_enabled: false,
+            discord_enabled: true,
             discord_show_instance: true,
             auto_update: true,
             show_horizon_official_server: false,

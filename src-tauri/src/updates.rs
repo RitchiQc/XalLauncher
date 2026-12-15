@@ -1,12 +1,16 @@
 use crate::content_meta::{self, ContentMetadata};
 use crate::error::{AppError, Result};
 use crate::models::Loader;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::AppHandle;
 
 const FOLDERS: [&str; 3] = ["mods", "resourcepacks", "shaderpacks"];
 const MAX_PROJECTS: usize = 48;
+/// Requêtes simultanées vers les fournisseurs : évite de saturer Modrinth et
+/// CurseForge tout en gardant une vérification rapide sur les gros modpacks.
+const CONCURRENCY: usize = 6;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,11 +56,23 @@ struct Candidate {
     metadata: ContentMetadata,
 }
 
+/// Dossiers à contrôler pour une section donnée. `None` conserve le
+/// comportement global du dialogue « Mises à jour ».
+fn folders_for_kind(kind: Option<&str>) -> Vec<&'static str> {
+    match kind {
+        Some("mod") => vec!["mods"],
+        Some("resourcepack") => vec!["resourcepacks"],
+        Some("shader") => vec!["shaderpacks"],
+        _ => FOLDERS.to_vec(),
+    }
+}
+
 /// Contenus installés depuis Modrinth ou CurseForge qui possèdent encore
 /// leurs métadonnées et leur fichier sur le disque.
-fn candidates(instance_dir: &Path) -> Vec<Candidate> {
+fn candidates(instance_dir: &Path, folders: &[&str]) -> Vec<Candidate> {
     let mut found = Vec::new();
-    for folder in FOLDERS {
+    for folder in folders {
+        let folder = *folder;
         let game_dir = instance_dir.join("game").join(folder);
         for (file_name, metadata) in content_meta::entries(instance_dir, folder) {
             if !content_meta::exists(instance_dir, folder, &file_name) {
@@ -87,54 +103,71 @@ fn candidates(instance_dir: &Path) -> Vec<Candidate> {
 #[tauri::command]
 pub async fn check_content_updates(
     instance_id: String,
+    kind: Option<String>,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Vec<ContentUpdate>> {
     let instance = state.store.instance(&instance_id)?;
     if instance.loader == Loader::Horizon {
         return Ok(Vec::new());
     }
-    let mut updates = Vec::new();
-    for candidate in candidates(&state.store.instance_dir(&instance_id))
+    let folders = folders_for_kind(kind.as_deref());
+    let found: Vec<Candidate> = candidates(&state.store.instance_dir(&instance_id), &folders)
         .into_iter()
         .take(MAX_PROJECTS)
-    {
-        let provider = candidate.metadata.provider.clone().unwrap_or_default();
-        let latest = match provider.as_str() {
-            "modrinth" => {
-                crate::providers::modrinth::latest_compatible(
-                    &state,
-                    &instance_id,
-                    &candidate.metadata.project_id,
-                )
-                .await
-            }
-            "curseforge" => {
-                crate::providers::curseforge::latest_compatible(
-                    &state,
-                    &instance_id,
-                    &candidate.metadata.project_id,
-                )
-                .await
-            }
-            _ => continue,
-        };
-        let Ok(Some(latest)) = latest else { continue };
-        if latest.id == candidate.metadata.version_id {
-            continue;
-        }
-        updates.push(ContentUpdate {
-            folder: candidate.folder,
-            file_name: candidate.file_name,
-            project_id: candidate.metadata.project_id,
-            project_title: candidate.metadata.project_title,
-            provider,
-            current_version: candidate.metadata.version_id,
-            latest_version: latest.id,
-            latest_number: latest.version_number,
-            icon_url: candidate.metadata.icon_url,
-        });
+        .collect();
+    let mut updates = Vec::new();
+    for chunk in found.chunks(CONCURRENCY) {
+        let pending = chunk
+            .iter()
+            .map(|candidate| pending_update(&state, &instance_id, candidate));
+        updates.extend(join_all(pending).await.into_iter().flatten());
     }
+    updates.sort_by(|left, right| left.file_name.cmp(&right.file_name));
     Ok(updates)
+}
+
+/// Dernière version compatible d'un contenu, uniquement si elle diffère de
+/// celle qui est installée.
+async fn pending_update(
+    state: &crate::AppState,
+    instance_id: &str,
+    candidate: &Candidate,
+) -> Option<ContentUpdate> {
+    let provider = candidate.metadata.provider.clone().unwrap_or_default();
+    let latest = match provider.as_str() {
+        "modrinth" => {
+            crate::providers::modrinth::latest_compatible(
+                state,
+                instance_id,
+                &candidate.metadata.project_id,
+            )
+            .await
+        }
+        "curseforge" => {
+            crate::providers::curseforge::latest_compatible(
+                state,
+                instance_id,
+                &candidate.metadata.project_id,
+            )
+            .await
+        }
+        _ => return None,
+    };
+    let latest = latest.ok().flatten()?;
+    if latest.id == candidate.metadata.version_id {
+        return None;
+    }
+    Some(ContentUpdate {
+        folder: candidate.folder.clone(),
+        file_name: candidate.file_name.clone(),
+        project_id: candidate.metadata.project_id.clone(),
+        project_title: candidate.metadata.project_title.clone(),
+        provider,
+        current_version: candidate.metadata.version_id.clone(),
+        latest_version: latest.id,
+        latest_number: latest.version_number,
+        icon_url: candidate.metadata.icon_url.clone(),
+    })
 }
 
 #[tauri::command]
@@ -188,7 +221,7 @@ pub async fn apply_content_updates(
 
 #[cfg(test)]
 mod tests {
-    use super::candidates;
+    use super::{candidates, folders_for_kind};
     use crate::content_meta::{write, ContentMetadata};
     use std::fs;
 
@@ -226,10 +259,51 @@ mod tests {
         )
         .unwrap();
 
-        let found = candidates(instance);
+        let found = candidates(instance, &["mods"]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].file_name, "sodium.jar");
         assert_eq!(found[0].folder, "mods");
+    }
+
+    #[test]
+    fn limits_the_section_to_its_own_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = directory.path();
+        for folder in ["game/mods", "game/resourcepacks", "game/shaderpacks"] {
+            fs::create_dir_all(instance.join(folder)).unwrap();
+        }
+        fs::write(instance.join("game/mods/sodium.jar"), b"jar").unwrap();
+        fs::write(instance.join("game/resourcepacks/pack.zip"), b"zip").unwrap();
+        fs::write(instance.join("game/shaderpacks/shader.zip"), b"zip").unwrap();
+        write(
+            instance,
+            "mods",
+            "sodium.jar",
+            &metadata("sodium", Some("modrinth")),
+        )
+        .unwrap();
+        write(
+            instance,
+            "resourcepacks",
+            "pack.zip",
+            &metadata("pack", Some("modrinth")),
+        )
+        .unwrap();
+        write(
+            instance,
+            "shaderpacks",
+            "shader.zip",
+            &metadata("shader", Some("modrinth")),
+        )
+        .unwrap();
+
+        let mods = candidates(instance, &folders_for_kind(Some("mod")));
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].folder, "mods");
+        let shaders = candidates(instance, &folders_for_kind(Some("shader")));
+        assert_eq!(shaders.len(), 1);
+        assert_eq!(shaders[0].folder, "shaderpacks");
+        assert_eq!(candidates(instance, &folders_for_kind(None)).len(), 3);
     }
 
     #[test]
@@ -246,6 +320,6 @@ mod tests {
             &metadata("sodium", Some("modrinth")),
         )
         .unwrap();
-        assert!(candidates(instance).is_empty());
+        assert!(candidates(instance, &["mods"]).is_empty());
     }
 }
