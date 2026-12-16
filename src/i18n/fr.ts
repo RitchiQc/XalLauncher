@@ -74,6 +74,8 @@ export const fr = {
   "settings.discord.enableHint": "Uniquement pendant une partie ; Discord doit être lancé.",
   "settings.discord.showServer": "Afficher l’adresse du serveur",
   "settings.discord.showServerHint": "Visible par toute personne qui peut voir votre profil Discord. L’adresse est lue au lancement et dans le journal du jeu.",
+  "settings.discord.priorityHint": "Discord choisit l’activité affichée : une autre application (Medal, par exemple) peut prendre la place. Désactivez son Rich Presence pour reprendre la main.",
+  "settings.discord.priorityLink": "En savoir plus",
   "settings.discord.unavailable": "Indisponible dans ce build : aucun identifiant d’application Discord n’a été intégré.",
 
   "settings.system.title": "Système",

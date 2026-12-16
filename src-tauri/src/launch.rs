@@ -793,7 +793,7 @@ pub async fn launch_instance(
     let presence_server = server_override
         .clone()
         .or_else(|| instance.server_address.clone());
-    state.discord.attach(&id, started_at, presence_server);
+    state.discord.attach(&id, pid, started_at, presence_server);
     let stdout = child
         .stdout
         .take()

@@ -1,7 +1,8 @@
 use crate::store::Store;
 use serde_json::{json, Value};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,10 +17,10 @@ pub fn available() -> bool {
 }
 
 /// Cadence maximale acceptée par Discord (≈5 mises à jour par 20 secondes).
-const HEARTBEAT: Duration = Duration::from_secs(15);
+const HEARTBEAT: Duration = Duration::from_secs(4);
 /// Discord limite les connexions IPC à deux par minute : pas de reconnexion en boucle.
 const RECONNECT_DELAY: Duration = Duration::from_secs(30);
-const TICK: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_secs(1);
 /// Clé de l'image téléversée dans le portail développeur (Rich Presence > Art Assets).
 const LARGE_IMAGE: &str = "logo";
 const MAX_SERVER_CHARS: usize = 100;
@@ -42,6 +43,17 @@ pub fn activity(started_ms: i64, server: Option<&str>, language: &str) -> Value 
         "timestamps": { "start": started_ms },
         "assets": { "large_image": LARGE_IMAGE, "large_text": "XalLauncher" },
         "instance": false,
+    })
+}
+
+/// Charge utile `SET_ACTIVITY`. Le pid est celui du processus du jeu : Discord y
+/// rattache l'activité, ce qui la place au même niveau que celle d'une application
+/// qui suit le jeu (Medal, par exemple).
+pub fn set_activity_payload(activity: Value, pid: u32) -> Value {
+    json!({
+        "cmd": "SET_ACTIVITY",
+        "nonce": uuid::Uuid::new_v4().to_string(),
+        "args": { "pid": pid, "activity": activity },
     })
 }
 
@@ -113,8 +125,26 @@ fn write_frame(pipe: &mut impl Write, op: u32, payload: &Value) -> io::Result<()
     pipe.flush()
 }
 
+fn read_frame(pipe: &mut impl Read) -> io::Result<Value> {
+    let mut header = [0u8; 8];
+    pipe.read_exact(&mut header)?;
+    let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if length > 64 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Trame Discord trop longue",
+        ));
+    }
+    let mut body = vec![0u8; length];
+    pipe.read_exact(&mut body)?;
+    Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
 struct Presence {
     pipe: File,
+    alive: Arc<AtomicBool>,
+    rejected: Arc<AtomicBool>,
+    pid: u32,
 }
 
 impl Presence {
@@ -129,7 +159,35 @@ impl Presence {
             {
                 Ok(mut pipe) => {
                     write_frame(&mut pipe, 0, &json!({ "v": 1, "client_id": client_id }))?;
-                    return Ok(Self { pipe });
+                    let alive = Arc::new(AtomicBool::new(true));
+                    let rejected = Arc::new(AtomicBool::new(false));
+                    if let Ok(mut reader) = pipe.try_clone() {
+                        let alive = Arc::clone(&alive);
+                        let rejected = Arc::clone(&rejected);
+                        std::thread::spawn(move || loop {
+                            match read_frame(&mut reader) {
+                                Ok(payload) => {
+                                    if payload["evt"] == "ERROR" {
+                                        rejected.store(true, Ordering::Relaxed);
+                                        tracing::warn!(
+                                            "Discord a refusé l’activité Rich Presence : {}",
+                                            payload["data"]["message"]
+                                        );
+                                    }
+                                }
+                                Err(_) => {
+                                    alive.store(false, Ordering::Relaxed);
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                    return Ok(Self {
+                        pipe,
+                        alive,
+                        rejected,
+                        pid: std::process::id(),
+                    });
                 }
                 Err(error) => last = error,
             }
@@ -137,17 +195,20 @@ impl Presence {
         Err(last)
     }
 
-    fn send(&mut self, activity: Value) -> io::Result<()> {
-        let payload = json!({
-            "cmd": "SET_ACTIVITY",
-            "nonce": uuid::Uuid::new_v4().to_string(),
-            "args": { "pid": std::process::id(), "activity": activity },
-        });
-        write_frame(&mut self.pipe, 1, &payload)
+    fn send(&mut self, activity: Value, pid: u32) -> io::Result<()> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Connexion Discord perdue",
+            ));
+        }
+        self.pid = pid;
+        write_frame(&mut self.pipe, 1, &set_activity_payload(activity, pid))
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        self.send(Value::Null)
+        let pid = self.pid;
+        self.send(Value::Null, pid)
     }
 }
 
@@ -158,18 +219,21 @@ struct Inner {
     retry_at: Option<Instant>,
     last_sent: Option<Instant>,
     worker: bool,
+    /// Discord a refusé le pid du jeu : on retombe sur le pid du launcher.
+    own_pid: bool,
 }
 
 struct Game {
     id: String,
+    pid: u32,
     started_at: i64,
     server: Option<String>,
 }
 
 /// Rich Presence entretenu tant qu'une partie tourne : un battement renvoie l'activité
-/// toutes les 15 secondes (Discord ne conserve que la dernière écrite et perd la
-/// présence quand son client redémarre) et la connexion IPC est rétablie automatiquement.
-/// Une seule activité est affichée : la dernière partie lancée.
+/// toutes les 4 secondes (maximum toléré par Discord, qui ne conserve que la dernière
+/// écrite et perd la présence quand son client redémarre) et la connexion IPC est
+/// rétablie automatiquement. Une seule activité est affichée : la dernière partie lancée.
 pub struct Discord {
     store: Store,
     inner: Mutex<Inner>,
@@ -186,6 +250,7 @@ impl Discord {
     pub fn attach(
         self: &Arc<Self>,
         id: &str,
+        pid: u32,
         started_at: chrono::DateTime<chrono::Utc>,
         server: Option<String>,
     ) {
@@ -198,6 +263,7 @@ impl Discord {
         inner.games.retain(|game| game.id != id);
         inner.games.push(Game {
             id: id.to_string(),
+            pid,
             started_at: started_at.timestamp_millis(),
             server: server.as_deref().and_then(display_server),
         });
@@ -227,7 +293,9 @@ impl Discord {
         };
         inner.games.retain(|game| game.id != id);
         if inner.games.is_empty() {
-            if let Some(mut presence) = inner.presence.take() {
+            // La connexion est conservée (et réutilisée au prochain lancement) pour
+            // ne pas rouvrir de pipe à chaque partie : Discord limite à deux par minute.
+            if let Some(presence) = inner.presence.as_mut() {
                 let _ = presence.clear();
             }
         }
@@ -255,7 +323,7 @@ impl Discord {
             return false;
         };
         if inner.games.is_empty() {
-            if let Some(mut presence) = inner.presence.take() {
+            if let Some(presence) = inner.presence.as_mut() {
                 let _ = presence.clear();
             }
             inner.worker = false;
@@ -279,12 +347,38 @@ impl Discord {
         {
             return true;
         }
-        let Some((started_at, server)) = inner
+        let Some((started_at, server, game_pid)) = inner
             .games
             .last()
-            .map(|game| (game.started_at, game.server.clone()))
+            .map(|game| (game.started_at, game.server.clone(), game.pid))
         else {
             return true;
+        };
+        let rejected = inner
+            .presence
+            .as_ref()
+            .is_some_and(|presence| presence.rejected.load(Ordering::Relaxed));
+        if rejected && !inner.own_pid {
+            inner.own_pid = true;
+            inner.last_sent = None;
+            tracing::warn!(
+                "Rich Presence : pid du jeu refusé par Discord, retour au pid du launcher"
+            );
+            return true;
+        }
+        // Discord a redémarré (pipe fermée) : on repart tout de suite sur une connexion neuve.
+        if inner
+            .presence
+            .as_ref()
+            .is_some_and(|presence| !presence.alive.load(Ordering::Relaxed))
+        {
+            inner.presence = None;
+            inner.retry_at = None;
+        }
+        let pid = if inner.own_pid || game_pid == 0 {
+            std::process::id()
+        } else {
+            game_pid
         };
         let activity = activity(started_at, server.as_deref(), &settings.language);
         inner.last_sent = Some(now);
@@ -305,7 +399,7 @@ impl Discord {
             }
         }
         if let Some(presence) = inner.presence.as_mut() {
-            if presence.send(activity).is_err() {
+            if presence.send(activity, pid).is_err() {
                 inner.presence = None;
                 inner.retry_at = Some(now + RECONNECT_DELAY);
             }
@@ -321,7 +415,7 @@ pub fn discord_available() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{activity, display_server, server_event, ServerEvent};
+    use super::{activity, display_server, server_event, set_activity_payload, ServerEvent};
 
     #[test]
     fn shows_fixed_texts_and_the_launcher_artwork() {
@@ -333,6 +427,17 @@ mod tests {
         assert_eq!(french["assets"]["large_image"], "logo");
         assert_eq!(french["assets"]["large_text"], "XalLauncher");
         assert_eq!(french["timestamps"]["start"], 1_700_000_000_000_i64);
+    }
+
+    #[test]
+    fn sends_the_game_process_id_in_set_activity() {
+        let payload = set_activity_payload(activity(0, None, "fr"), 4242);
+        assert_eq!(payload["cmd"], "SET_ACTIVITY");
+        assert_eq!(payload["args"]["pid"], 4242);
+        assert_eq!(payload["args"]["activity"]["details"], "XalLauncher");
+        assert!(payload["nonce"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
     }
 
     #[test]

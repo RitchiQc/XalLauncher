@@ -76,6 +76,8 @@ export const en: Record<MessageKey, string> = {
   "settings.discord.enableHint": "Only while playing; Discord must be running.",
   "settings.discord.showServer": "Show the server address",
   "settings.discord.showServerHint": "Visible to anyone who can see your Discord profile. The address is read at launch and from the game log.",
+  "settings.discord.priorityHint": "Discord chooses which activity is displayed: another app (Medal, for example) can take over. Disable its Rich Presence to take the slot back.",
+  "settings.discord.priorityLink": "Learn more",
   "settings.discord.unavailable": "Unavailable in this build: no Discord application ID was bundled.",
 
   "settings.system.title": "System",

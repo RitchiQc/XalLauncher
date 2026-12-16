@@ -1068,7 +1068,7 @@ pub(crate) async fn launch(
         .or_else(|| instance.server_address.clone());
     state
         .discord
-        .attach(&instance.id, started_at, presence_server);
+        .attach(&instance.id, pid, started_at, presence_server);
     let stdout = child
         .stdout
         .take()
