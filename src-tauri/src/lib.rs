@@ -46,18 +46,20 @@ pub struct AppState {
     pub processes: Arc<Mutex<HashMap<String, Arc<Mutex<Child>>>>>,
     pub auth_cancel: AtomicBool,
     pub(crate) hash_cache: Mutex<HashMap<std::path::PathBuf, providers::cross::CachedHashes>>,
-    pub discord: Arc<Mutex<Option<discord::Presence>>>,
+    pub discord: Arc<discord::Discord>,
 }
 
 impl AppState {
     fn new() -> Self {
+        let store = store::Store::new().expect("Impossible d’initialiser le stockage XalLauncher");
+        let discord = Arc::new(discord::Discord::new(store.clone()));
         Self {
-            store: store::Store::new().expect("Impossible d’initialiser le stockage XalLauncher"),
+            store,
             client: http::client().expect("Impossible d’initialiser le client réseau"),
             processes: Arc::new(Mutex::new(HashMap::new())),
             auth_cancel: AtomicBool::new(false),
             hash_cache: Mutex::new(HashMap::new()),
-            discord: Arc::new(Mutex::new(None)),
+            discord,
         }
     }
 }

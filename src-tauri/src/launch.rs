@@ -790,7 +790,10 @@ pub async fn launch_instance(
     let pid = child.id();
     crate::modules::tune_process(pid, &instance.modules, performance_cores);
     let started_at = Utc::now();
-    crate::discord::start(&state, &instance, started_at);
+    let presence_server = server_override
+        .clone()
+        .or_else(|| instance.server_address.clone());
+    state.discord.attach(&id, started_at, presence_server);
     let stdout = child
         .stdout
         .take()
@@ -808,8 +811,22 @@ pub async fn launch_instance(
     let log_file = Arc::new(Mutex::new(fs::File::create(
         state.store.root().join("logs").join(format!("{id}.log")),
     )?));
-    forward_logs(stdout, app.clone(), id.clone(), log_file.clone(), "stdout");
-    forward_logs(stderr, app.clone(), id.clone(), log_file.clone(), "stderr");
+    forward_logs(
+        stdout,
+        app.clone(),
+        id.clone(),
+        log_file.clone(),
+        "stdout",
+        state.discord.clone(),
+    );
+    forward_logs(
+        stderr,
+        app.clone(),
+        id.clone(),
+        log_file.clone(),
+        "stderr",
+        state.discord.clone(),
+    );
     if let Some(log_path) = gc_log {
         crate::gc_scan::start(
             app.clone(),
@@ -853,12 +870,23 @@ pub(crate) fn forward_logs(
     id: String,
     file: Arc<Mutex<fs::File>>,
     stream: &'static str,
+    discord: Arc<crate::discord::Discord>,
 ) {
     std::thread::spawn(move || {
         for line in BufReader::new(reader)
             .lines()
             .map_while(std::result::Result::ok)
         {
+            if stream == "stdout" {
+                if let Some(event) = crate::discord::server_event(&line) {
+                    match event {
+                        crate::discord::ServerEvent::Join(host) => {
+                            discord.set_server(&id, Some(host))
+                        }
+                        crate::discord::ServerEvent::Leave => discord.set_server(&id, None),
+                    }
+                }
+            }
             if let Ok(mut file) = file.lock() {
                 let _ = writeln!(file, "[{stream}] {line}");
             }
@@ -881,7 +909,7 @@ pub(crate) fn monitor_process(
     store: Store,
     processes: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<Child>>>>>,
     argument_file: Option<PathBuf>,
-    discord: Arc<Mutex<Option<crate::discord::Presence>>>,
+    discord: Arc<crate::discord::Discord>,
 ) {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
@@ -898,9 +926,7 @@ pub(crate) fn monitor_process(
         if let Ok(mut processes) = processes.lock() {
             processes.remove(&id);
         }
-        if let Some(mut presence) = discord.lock().ok().and_then(|mut slot| slot.take()) {
-            let _ = presence.clear();
-        }
+        discord.detach(&id);
         if let Some(argument_file) = argument_file {
             let _ = fs::remove_file(argument_file);
         }

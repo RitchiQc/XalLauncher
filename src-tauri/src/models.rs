@@ -186,8 +186,8 @@ pub struct AppSettings {
     pub reduced_motion: bool,
     pub download_concurrency: usize,
     pub discord_enabled: bool,
-    #[serde(default = "default_true")]
-    pub discord_show_instance: bool,
+    #[serde(default)]
+    pub discord_show_server: bool,
     pub auto_update: bool,
     #[serde(default)]
     pub show_horizon_official_server: bool,
@@ -202,7 +202,7 @@ impl Default for AppSettings {
             reduced_motion: false,
             download_concurrency: 8,
             discord_enabled: true,
-            discord_show_instance: true,
+            discord_show_server: false,
             auto_update: true,
             show_horizon_official_server: false,
         }

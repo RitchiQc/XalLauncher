@@ -89,7 +89,7 @@ export function SettingsPage() {
     </div></section>
     <section className="settings-section panel"><header><Gamepad2 /><div><h2>{t("settings.discord.title")}</h2><p>{t("settings.discord.description")}</p></div></header><div className="settings-body">
       <Toggle checked={form.discordEnabled} onChange={(value) => patch("discordEnabled", value)} label={t("settings.discord.enable")} disabled={discordAvailable === false} hint={discordAvailable === false ? t("settings.discord.unavailable") : t("settings.discord.enableHint")} />
-      <Toggle checked={form.discordShowInstance} onChange={(value) => patch("discordShowInstance", value)} label={t("settings.discord.showInstance")} disabled={!form.discordEnabled} hint={t("settings.discord.showInstanceHint")} />
+      <Toggle checked={form.discordShowServer} onChange={(value) => patch("discordShowServer", value)} label={t("settings.discord.showServer")} disabled={!form.discordEnabled} hint={t("settings.discord.showServerHint")} />
     </div></section>
     <section className="settings-section panel"><header><KeyRound /><div><h2>{t("settings.curseforge.title")}</h2><p>{t("settings.curseforge.description")}</p></div></header><div className="settings-body">
       <div className="setting-row"><span><strong>{t("settings.curseforge.key")}</strong><small>{curseforgeStatus()}</small><small>{curseforge?.source === "builtin" ? t("settings.curseforge.builtinNote") : t("settings.curseforge.securityNote")}</small></span><span className="info-pill">{curseforge?.configured ? <><Check size={14} />{curseforge.source === "builtin" ? t("settings.curseforge.pillBuiltin") : t("settings.curseforge.pillReady")}</> : t("settings.curseforge.pillMissing")}</span></div>

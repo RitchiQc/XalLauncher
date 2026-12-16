@@ -227,7 +227,7 @@ export interface AppSettings {
   reducedMotion: boolean;
   downloadConcurrency: number;
   discordEnabled: boolean;
-  discordShowInstance: boolean;
+  discordShowServer: boolean;
   autoUpdate: boolean;
   showHorizonOfficialServer: boolean;
 }

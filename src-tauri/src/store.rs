@@ -151,7 +151,7 @@ pub fn update_settings(
     }
     state.store.save_settings(&settings)?;
     if !settings.discord_enabled {
-        crate::discord::stop(&state);
+        state.discord.shutdown();
     }
     Ok(settings)
 }

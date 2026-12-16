@@ -1063,7 +1063,12 @@ pub(crate) async fn launch(
         stdin.write_all(serde_json::to_string(&session)?.as_bytes())?;
     }
     let started_at = Utc::now();
-    crate::discord::start(state, instance, started_at);
+    let presence_server = server_override
+        .map(str::to_string)
+        .or_else(|| instance.server_address.clone());
+    state
+        .discord
+        .attach(&instance.id, started_at, presence_server);
     let stdout = child
         .stdout
         .take()
@@ -1091,6 +1096,7 @@ pub(crate) async fn launch(
         instance.id.clone(),
         log_file.clone(),
         "stdout",
+        state.discord.clone(),
     );
     crate::launch::forward_logs(
         stderr,
@@ -1098,6 +1104,7 @@ pub(crate) async fn launch(
         instance.id.clone(),
         log_file.clone(),
         "stderr",
+        state.discord.clone(),
     );
     crate::launch::monitor_process(
         child,

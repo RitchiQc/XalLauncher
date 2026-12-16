@@ -72,8 +72,8 @@ export const fr = {
   "settings.discord.description": "Affichez votre instance dans votre statut Discord pendant une partie.",
   "settings.discord.enable": "Activer Discord Rich Presence",
   "settings.discord.enableHint": "Uniquement pendant une partie ; Discord doit être lancé.",
-  "settings.discord.showInstance": "Afficher le nom de l’instance",
-  "settings.discord.showInstanceHint": "Désactivé, Discord affiche « XalLauncher » à la place du nom.",
+  "settings.discord.showServer": "Afficher l’adresse du serveur",
+  "settings.discord.showServerHint": "Visible par toute personne qui peut voir votre profil Discord. L’adresse est lue au lancement et dans le journal du jeu.",
   "settings.discord.unavailable": "Indisponible dans ce build : aucun identifiant d’application Discord n’a été intégré.",
 
   "settings.system.title": "Système",

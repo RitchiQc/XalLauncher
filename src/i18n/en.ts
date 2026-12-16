@@ -74,8 +74,8 @@ export const en: Record<MessageKey, string> = {
   "settings.discord.description": "Show your running instance in your Discord status while playing.",
   "settings.discord.enable": "Enable Discord Rich Presence",
   "settings.discord.enableHint": "Only while playing; Discord must be running.",
-  "settings.discord.showInstance": "Show the instance name",
-  "settings.discord.showInstanceHint": "When off, Discord shows “XalLauncher” instead of the name.",
+  "settings.discord.showServer": "Show the server address",
+  "settings.discord.showServerHint": "Visible to anyone who can see your Discord profile. The address is read at launch and from the game log.",
   "settings.discord.unavailable": "Unavailable in this build: no Discord application ID was bundled.",
 
   "settings.system.title": "System",

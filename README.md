@@ -127,7 +127,7 @@ Chaque instance possède un onglet **Modules**. Les réglages sont appliqués au
 - Thèmes sombre, clair et **Espace** (nébuleuses animées et étoiles scintillantes), accents, animations réductibles et centre de progression.
 - Recherche manuelle ou automatique de mises à jour signées via GitHub Releases (le dépôt ou l’hébergement du manifeste doit être accessible publiquement). Dès qu’une version est disponible, une **fenêtre de mise à jour** s’ouvre au démarrage (notes de version, progression, « Mettre à jour », « Plus tard », « Ignorer cette version » mémorisée et rappel dans la barre latérale) ; rien ne s’installe sans confirmation, et l’installation est bloquée tant que Minecraft tourne. Sous Windows, le launcher se ferme volontairement lorsque l’installeur démarre, puis redémarre à la fin.
 - Interface **bilingue français / anglais** (`Paramètres > Apparence > Langue`) : navigation, paramètres, pages métier (accueil, instances, détail d’instance, serveurs, comptes, formulaires), messages du launcher et formatage des dates, nombres et tailles suivent la langue choisie. Les erreurs backend les plus courantes portent un code traduit ; les autres retombent sur leur message français. Les composants secondaires (explorateur de contenus, sauvegardes, dialogues d’import/export, filtres de modpacks) restent en français.
-- **Discord Rich Presence** (activé par défaut, désactivable dans **Paramètres → Discord**) : pendant une partie, le statut Discord affiche le nom de l’instance (masquable) et le modloader avec la version Minecraft. La présence utilise l’IPC local de Discord (named pipe), s’affiche uniquement quand un jeu tourne et disparaît à l’arrêt. Elle nécessite une application Discord dont l’identifiant public est intégré au build (`XAL_DISCORD_CLIENT_ID`).
+- **Discord Rich Presence** (activé par défaut, désactivable dans **Paramètres → Discord**) : pendant une partie, la carte Discord affiche « XalLauncher », la mention « En jeu » (ou « In game » en anglais), le chrono de la partie et l’illustration du launcher. L’adresse du serveur rejoint peut y être ajoutée via **Afficher l’adresse du serveur** (désactivée par défaut) : elle vient du serveur favori de l’instance, du lancement depuis la page Serveurs, puis du journal du jeu. La présence utilise l’IPC local de Discord (named pipe), est renvoyée toutes les 15 secondes — Discord ne conserve que la dernière activité écrite — et se rétablit seule après un redémarrage de Discord. Elle nécessite une application Discord dont l’identifiant public est intégré au build (`XAL_DISCORD_CLIENT_ID`) et l’image `logo` téléversée dans le portail développeur.
 
 ## Stockage et emplacement des données
 
@@ -226,14 +226,15 @@ Les réponses de l’API ne sont pas mises en cache de façon persistante : les 
 
 ## Configuration Discord
 
-Le Rich Presence est activé par défaut et se désactive dans `Paramètres > Discord`. Il utilise l’IPC local de Discord (named pipe `discord-ipc-0` à `discord-ipc-9`) : aucune connexion réseau, aucun jeton, aucune donnée de compte n’est transmise.
+Le Rich Presence est activé par défaut et se désactive dans `Paramètres > Discord`. Il utilise l’IPC local de Discord (named pipe `discord-ipc-0` à `discord-ipc-9`) : aucune connexion réseau, aucun jeton, aucune donnée de compte n’est transmise. L’activité est renvoyée toutes les 15 secondes tant qu’une partie tourne (Discord ne garde que la dernière écrite) et la connexion est rétablie automatiquement après un redémarrage de Discord.
 
 1. Créez une application sur `https://discord.com/developers/applications`.
 2. Copiez son **Application ID** (identifiant public, ce n’est pas un secret).
-3. Pour les Releases, créez la **variable** de dépôt `XAL_DISCORD_CLIENT_ID` dans `Settings > Secrets and variables > Actions > Variables` : le workflow de Release l’intègre au build.
-4. Pour un build local : `$env:XAL_DISCORD_CLIENT_ID = "ton-application-id"` puis `npm.cmd run tauri build`.
+3. Téléversez l’illustration de la carte : `Rich Presence > Art Assets > Add Image`, avec la clé **`logo`** (`design/xallauncher-portal-1024.png`, 1024 × 1024). Sans cette clé, la carte reste sans image.
+4. Pour les Releases, créez la **variable** de dépôt `XAL_DISCORD_CLIENT_ID` dans `Settings > Secrets and variables > Actions > Variables` : le workflow de Release l’intègre au build.
+5. Pour un build local : `$env:XAL_DISCORD_CLIENT_ID = "ton-application-id"` puis `npm.cmd run tauri build`.
 
-Sans identifiant intégré, la commande `discord_available` renvoie `false` et les deux options Discord restent désactivées avec leur raison affichée.
+Sans identifiant intégré, la commande `discord_available` renvoie `false` et les options Discord restent désactivées avec leur raison affichée.
 
 ## Dépannage de la connexion Microsoft
 
@@ -319,7 +320,7 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - `src-tauri/examples/bake_branding.rs` : rendu hors-ligne du panorama (volume 256³, raymarching, poussière, bloom, dithering) vers `src-tauri/assets/branding/`.
 - `src-tauri/src/options.rs` : lecture/écriture sûre d’`options.txt`.
 - `src-tauri/src/crash.rs` : diagnostic des plantages.
-- `src-tauri/src/discord.rs` : Rich Presence Discord (IPC named pipe, activité au lancement et effacement à l’arrêt, nom d’instance masquable).
+- `src-tauri/src/discord.rs` : Rich Presence Discord (IPC named pipe, battement toutes les 15 s, reconnexion automatique, adresse du serveur détectée dans le journal du jeu).
 - `src-tauri/src/verify.rs` : vérification et réparation de l’installation (client, bibliothèques, assets, jars de mods illisibles).
 - `src-tauri/src/hardware.rs` : détection matérielle (registre Windows, RAM totale, cœurs logiques) et mémoire conseillée.
 - `src-tauri/src/updates.rs` : mises à jour des contenus installés (sélection depuis `metadata/`, dernière version compatible Modrinth/CurseForge, application groupée).
@@ -344,7 +345,7 @@ Le tag est la source de vérité : le workflow réécrit `package.json` (et son 
 - La traduction anglaise couvre l’interface, les pages métier et les formulaires principaux. Les composants secondaires (explorateur de contenus et de modpacks, sauvegardes, dialogues d’import/export, filtres avancés) restent en français, ainsi que les messages d’erreur du backend sans code (opérations réseau, fichiers, modloader). Les erreurs courantes (instance introuvable, jeu en cours, skin invalide, fournisseur inconnu) sont traduites via leur code. Les identifiants internes de commande Tauri et les journaux ne sont jamais traduits.
 - La vérification couvre la couche vanilla (client, bibliothèques Mojang, assets) : les fichiers propres au modloader et les mods ne sont pas retéléchargés par la réparation. Un jar de mod illisible est signalé et doit être réinstallé depuis sa fiche. Les objets d’assets sont contrôlés par existence, pas par empreinte (des milliers de fichiers).
 - La mise à jour des contenus est manuelle (bouton **Mises à jour**) et analyse au plus 48 projets par instance. Les modpacks ne sont pas mis à jour en place, et les fichiers importés sans métadonnées (glisser-déposer, import local) ne sont pas suivis.
-- Le Rich Presence n’est disponible que si le build contient `XAL_DISCORD_CLIENT_ID` ; sans cet identifiant public, l’option reste désactivée dans les paramètres. Discord doit être lancé au moment du lancement du jeu : la présence n’est ni rétablie en cours de partie (redémarrage de Discord compris) ni affichée en dehors d’une partie.
+- Le Rich Presence n’est disponible que si le build contient `XAL_DISCORD_CLIENT_ID` ; sans cet identifiant public, l’option reste désactivée dans les paramètres. Discord doit être lancé pour qu’une présence apparaisse, mais elle est renvoyée toutes les 15 secondes : elle se rétablit donc seule après un redémarrage de Discord et ne disparaît qu’à l’arrêt de la partie. Discord n’expose aucune priorité entre applications : une autre application qui écrit son activité (Medal, par exemple) peut prendre la place de la carte ; pour la reprendre durablement, désactivez son Rich Presence (`Medal → Privacy & Security → Promote my Medal profile using Rich Presence`, ou l’œil de l’application dans `Discord → Registered Games`).
 - Les tests de connexion, de possession du jeu et de lancement authentifié exigent un compte Microsoft réel ; ils ne sont pas simulés en CI.
 - **Horizon** ne prend en charge que Minecraft Java Edition 26.3. Les mods Java Fabric/Forge/NeoForge/Quilt sont incompatibles ; le marché Horizon ne les propose pas.
 - Les **mods natifs Horizon** (`native-mod`) sont installés en paquets source `.hmod` dans `horizon-native-mods/<id>.hmod` et activés dans `horizon-mods.txt`, mais XalLauncher **ne compile pas** ces mods : ils restent inactifs tant qu’un build natif Horizon n’a pas été produit par le launcher officiel. Les versions marquées `broken_on` sont masquées de l’explorateur ; celles incluses par un modpack sont installées avec l’avertissement « build requis ». Le manifeste `horizon-mod.toml` est validé (id, version, API 0.2, `native.game`, pins `horizon`/`mixins`). Les anciens `.hnmod` et dossiers extraits restent listés comme « ancien format — incompatible » : ils ne se chargent plus avec Horizon actuel, ne sont pas supprimés automatiquement et peuvent être remplacés ou supprimés depuis l’onglet Mods natifs.
