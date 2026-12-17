@@ -421,6 +421,12 @@ export interface GameLog {
   stream: "stdout" | "stderr";
 }
 
+export interface GameHang {
+  instanceId: string;
+  pid: number;
+  dump: string;
+}
+
 export interface ProgressEvent {
   operation: string;
   label: string;

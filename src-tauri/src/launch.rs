@@ -16,6 +16,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager};
 
+/// Processus lancés par la session courante du launcher, indexés par identifiant d’instance.
+pub(crate) type ProcessMap = std::collections::HashMap<String, Arc<Mutex<Child>>>;
+
 pub(crate) fn emit(app: &AppHandle, label: &str, current: u64, total: u64) {
     let _ = app.emit(
         "download-progress",
@@ -504,6 +507,7 @@ pub async fn launch_instance(
         .lock()
         .map_err(|_| AppError::new("Verrou du processus invalide"))?
         .contains_key(&id)
+        || crate::hang::running_pid(&state.store, &id).is_some()
     {
         return Err(AppError::new(
             "Cette instance est déjà en cours d’exécution",
@@ -794,6 +798,14 @@ pub async fn launch_instance(
         .clone()
         .or_else(|| instance.server_address.clone());
     state.discord.attach(&id, pid, started_at, presence_server);
+    state.store.add_running(&id, pid);
+    crate::hang::start(
+        app.clone(),
+        state.store.clone(),
+        id.clone(),
+        pid,
+        Some(java.clone()),
+    );
     let stdout = child
         .stdout
         .take()
@@ -902,21 +914,37 @@ pub(crate) fn forward_logs(
     });
 }
 
+/// Attend la fin du processus sans garder le verrou pendant l’attente : `stop_game`
+/// doit pouvoir tuer le jeu à tout moment, sinon la commande bloque le thread UI.
+fn wait_for_exit(child: &Arc<Mutex<Child>>) -> Result<std::process::ExitStatus> {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        match child.try_lock() {
+            Ok(mut handle) => match handle.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => continue,
+                Err(error) => return Err(error.into()),
+            },
+            Err(std::sync::TryLockError::WouldBlock) => continue,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(AppError::new("Verrou du processus invalide"))
+            }
+        }
+    }
+}
+
 pub(crate) fn monitor_process(
     child: Arc<Mutex<Child>>,
     app: AppHandle,
     id: String,
     store: Store,
-    processes: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<Child>>>>>,
+    processes: Arc<Mutex<ProcessMap>>,
     argument_file: Option<PathBuf>,
     discord: Arc<crate::discord::Discord>,
 ) {
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let status = child
-            .lock()
-            .map_err(|_| AppError::new("Verrou du processus invalide"))
-            .and_then(|mut child| Ok(child.wait()?));
+        let status = wait_for_exit(&child);
         if let Ok(mut instances) = store.instances() {
             if let Some(instance) = instances.iter_mut().find(|instance| instance.id == id) {
                 instance.total_play_seconds += started.elapsed().as_secs();
@@ -926,6 +954,7 @@ pub(crate) fn monitor_process(
         if let Ok(mut processes) = processes.lock() {
             processes.remove(&id);
         }
+        store.remove_running(&id);
         discord.detach(&id);
         if let Some(argument_file) = argument_file {
             let _ = fs::remove_file(argument_file);
@@ -945,50 +974,155 @@ pub(crate) fn monitor_process(
 }
 
 #[tauri::command]
-pub fn stop_game(id: String, state: tauri::State<'_, crate::AppState>) -> Result<()> {
-    let processes = state
-        .processes
+pub async fn stop_game(
+    id: String,
+    app: AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<()> {
+    let processes = state.processes.clone();
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let monitored = processes
+            .lock()
+            .map(|map| map.contains_key(&id))
+            .unwrap_or(false);
+        let result = terminate(&processes, &store, &id, false);
+        if result.is_ok() && !monitored {
+            notify_exit(&app, &id);
+        }
+        result
+    })
+    .await
+    .map_err(|error| AppError::new(error.to_string()))?
+}
+
+/// Ferme de force un jeu figé (taskkill /T : processus + enfants) et nettoie l’état.
+#[tauri::command]
+pub async fn force_kill_game(
+    id: String,
+    app: AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<()> {
+    let processes = state.processes.clone();
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let monitored = processes
+            .lock()
+            .map(|map| map.contains_key(&id))
+            .unwrap_or(false);
+        let result = terminate(&processes, &store, &id, true);
+        if result.is_ok() && !monitored {
+            notify_exit(&app, &id);
+        }
+        result
+    })
+    .await
+    .map_err(|error| AppError::new(error.to_string()))?
+}
+
+/// Instance lancée par une session précédente du launcher (aucun thread de surveillance) :
+/// l’interface doit quand même repasser l’instance en « arrêtée ».
+fn notify_exit(app: &AppHandle, id: &str) {
+    let _ = app.emit(
+        "game-exit",
+        serde_json::json!({ "instanceId": id, "code": null }),
+    );
+}
+
+/// Termine le jeu sans jamais bloquer : le verrou des processus est relâché avant le kill.
+fn terminate(
+    processes: &Arc<Mutex<ProcessMap>>,
+    store: &Store,
+    id: &str,
+    force: bool,
+) -> Result<()> {
+    let child = processes
         .lock()
-        .map_err(|_| AppError::new("Verrou du processus invalide"))?;
-    let child = processes.get(&id).ok_or_else(|| {
-        AppError::coded(
+        .map_err(|_| AppError::new("Verrou du processus invalide"))?
+        .get(id)
+        .cloned();
+    if let Some(child) = child {
+        let mut handle = child
+            .lock()
+            .map_err(|_| AppError::new("Verrou du processus invalide"))?;
+        let pid = handle.id();
+        let killed = handle.kill().is_ok();
+        if force || !killed {
+            crate::hang::taskkill(pid);
+        }
+        let _ = handle.try_wait();
+        drop(handle);
+        if force {
+            if let Ok(mut map) = processes.lock() {
+                map.remove(id);
+            }
+            store.remove_running(id);
+        }
+        return Ok(());
+    }
+    let pid = store
+        .running()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .map(|entry| entry.pid);
+    match pid {
+        Some(pid) => {
+            crate::hang::taskkill(pid);
+            store.remove_running(id);
+            Ok(())
+        }
+        None => Err(AppError::coded(
             "notRunning",
             "Cette instance n’est pas en cours d’exécution",
-        )
-    })?;
-    child
-        .lock()
-        .map_err(|_| AppError::new("Verrou du processus invalide"))?
-        .kill()?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn running_games(state: tauri::State<'_, crate::AppState>) -> Result<Vec<String>> {
-    Ok(state
-        .processes
-        .lock()
-        .map_err(|_| AppError::new("Verrou du processus invalide"))?
-        .keys()
-        .cloned()
-        .collect())
-}
-
-#[tauri::command]
-pub fn read_instance_log(id: String, state: tauri::State<'_, crate::AppState>) -> Result<String> {
-    let path = state.store.root().join("logs").join(format!("{id}.log"));
-    if !path.exists() {
-        return Ok(String::new());
+        )),
     }
-    let content = fs::read_to_string(path)?;
-    Ok(content
-        .chars()
-        .rev()
-        .take(250_000)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect())
+}
+
+#[tauri::command]
+pub async fn running_games(state: tauri::State<'_, crate::AppState>) -> Result<Vec<String>> {
+    let processes = state.processes.clone();
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut running: Vec<String> = processes
+            .lock()
+            .map_err(|_| AppError::new("Verrou du processus invalide"))?
+            .keys()
+            .cloned()
+            .collect();
+        for id in crate::hang::live_running(&store) {
+            if !running.contains(&id) {
+                running.push(id);
+            }
+        }
+        Ok(running)
+    })
+    .await
+    .map_err(|error| AppError::new(error.to_string()))?
+}
+
+/// Logs affichés par le launcher : le `latest.log` du jeu (le JVM cesse d’écrire sur la
+/// sortie standard après l’ouverture de la fenêtre), sinon la sortie capturée par le launcher.
+#[tauri::command]
+pub async fn read_instance_log(
+    id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = store.game_dir(&id).join("logs").join("latest.log");
+        let latest = crate::hang::tail_lines(&game, 4_000, 250_000);
+        if !latest.trim().is_empty() {
+            return Ok(latest);
+        }
+        Ok(crate::hang::tail_lines(
+            &store.root().join("logs").join(format!("{id}.log")),
+            4_000,
+            250_000,
+        ))
+    })
+    .await
+    .map_err(|error| AppError::new(error.to_string()))?
 }
 
 #[cfg(test)]

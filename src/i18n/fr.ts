@@ -158,6 +158,7 @@ export const fr = {
   "update.toast.skipped": "Version {version} ignorée",
   "launch.noAccount": "Connectez un compte Microsoft avant de jouer",
   "crash.toast": "Minecraft a crashé — diagnostic disponible dans Journaux",
+  "hang.toast": "Le jeu ne répond plus — utilisez Arrêter pour le fermer (diagnostic : {dump})",
 
   "gc.title": "Changer de Garbage Collector : {current} → {recommended}",
   "gc.javaTitle": "{preset} demande Java {java} — cette instance utilise Java {current}",

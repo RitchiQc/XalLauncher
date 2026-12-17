@@ -9,6 +9,7 @@ mod discord;
 mod download;
 mod error;
 mod gc_scan;
+mod hang;
 mod hardware;
 mod horizon;
 mod horizon_servers;
@@ -111,6 +112,8 @@ pub fn run() {
             instances::instance_icon_path,
             launch::launch_instance,
             launch::stop_game,
+            launch::force_kill_game,
+            hang::capture_hang_dump,
             launch::running_games,
             launch::read_instance_log,
             gc_scan::read_gc_scan,

@@ -7,7 +7,7 @@ import { inputFrom } from "@/lib/instanceInput";
 import { gcPresetInfo, javaUpgradeWarning } from "@/lib/java";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
 import { defaultModules } from "@/types";
-import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameLog, GcPreset, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
+import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameHang, GameLog, GcPreset, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
@@ -204,6 +204,10 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
       listen<DeviceCodeEvent>("auth-device-code", (event) => setDeviceCode(event.payload)),
       listen<GameLog>("game-log", (event) => setLogs((items) => [...items.slice(-1499), event.payload])),
       listen<GcScanReport>("gc-scan", (event) => setGcScans((items) => ({ ...items, [event.payload.instanceId]: event.payload }))),
+      listen<GameHang>("game-hang", (event) => {
+        const dump = event.payload.dump || "—";
+        notify(t("hang.toast", { dump }), "error");
+      }),
       listen<{ instanceId: string; code?: number | null }>("game-exit", (event) => {
         setRunning((items) => { const next = new Set(items); next.delete(event.payload.instanceId); return next; });
         void refreshInstances();
@@ -295,7 +299,14 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const stopGame = useCallback(async (instanceId: string) => {
     stoppingRef.current.add(instanceId);
     try { await api.stop(instanceId); }
-    catch (error) { stoppingRef.current.delete(instanceId); notify(errorMessage(error), "error"); }
+    catch (error) {
+      // Un jeu figé peut refuser le kill normal : on force la fermeture (taskkill /T).
+      try { await api.forceKill(instanceId); }
+      catch {
+        stoppingRef.current.delete(instanceId);
+        notify(errorMessage(error), "error");
+      }
+    }
   }, [notify]);
 
   const value = useMemo<LauncherContextValue>(() => ({

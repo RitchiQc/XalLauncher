@@ -160,6 +160,7 @@ export const en: Record<MessageKey, string> = {
   "update.toast.skipped": "Version {version} skipped",
   "launch.noAccount": "Sign in with a Microsoft account before playing",
   "crash.toast": "Minecraft crashed — diagnosis available in Logs",
+  "hang.toast": "The game is not responding — use Stop to close it (diagnostic: {dump})",
 
   "gc.title": "Change Garbage Collector: {current} → {recommended}",
   "gc.javaTitle": "{preset} requires Java {java} — this instance uses Java {current}",

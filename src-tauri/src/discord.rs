@@ -239,6 +239,30 @@ pub struct Discord {
     inner: Mutex<Inner>,
 }
 
+/// Décision prise sous verrou puis exécutée hors verrou : les écritures IPC vers Discord
+/// ne doivent jamais bloquer le launcher ni la lecture des logs du jeu.
+enum Step {
+    Stop,
+    Idle,
+    Clear(Presence),
+    ClearAndKeep(Presence),
+    Update {
+        presence: Option<Presence>,
+        activity: Value,
+        pid: u32,
+        client: String,
+        retry: Option<Instant>,
+    },
+}
+
+/// La connexion IPC est conservée entre deux parties (Discord limite les pipes à deux
+/// ouvertures par minute) ; elle est simplement réutilisée au lancement suivant.
+fn keep_connection(inner: &Mutex<Inner>, presence: Presence) {
+    if let Ok(mut inner) = inner.lock() {
+        inner.presence = Some(presence);
+    }
+}
+
 impl Discord {
     pub fn new(store: Store) -> Self {
         Self {
@@ -278,26 +302,30 @@ impl Discord {
     }
 
     pub fn set_server(&self, id: &str, server: Option<String>) {
-        let Ok(mut inner) = self.inner.lock() else {
-            return;
-        };
-        let Some(game) = inner.games.iter_mut().find(|game| game.id == id) else {
-            return;
-        };
-        game.server = server.as_deref().and_then(display_server);
+        for _ in 0..20 {
+            match self.inner.try_lock() {
+                Ok(mut inner) => {
+                    if let Some(game) = inner.games.iter_mut().find(|game| game.id == id) {
+                        game.server = server.as_deref().and_then(display_server);
+                    }
+                    return;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => return,
+            }
+        }
     }
 
+    /// Retire la partie : l'effacement de la présence est fait par le worker, hors verrou.
     pub fn detach(&self, id: &str) {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
         inner.games.retain(|game| game.id != id);
         if inner.games.is_empty() {
-            // La connexion est conservée (et réutilisée au prochain lancement) pour
-            // ne pas rouvrir de pipe à chaque partie : Discord limite à deux par minute.
-            if let Some(presence) = inner.presence.as_mut() {
-                let _ = presence.clear();
-            }
+            inner.last_sent = None;
         }
     }
 
@@ -308,7 +336,11 @@ impl Discord {
             return;
         };
         if let Some(mut presence) = inner.presence.take() {
-            let _ = presence.clear();
+            inner.retry_at = None;
+            drop(inner);
+            std::thread::spawn(move || {
+                let _ = presence.clear();
+            });
         }
     }
 
@@ -319,92 +351,123 @@ impl Discord {
     }
 
     fn tick(&self) -> bool {
-        let Ok(mut inner) = self.inner.lock() else {
-            return false;
-        };
-        if inner.games.is_empty() {
-            if let Some(presence) = inner.presence.as_mut() {
-                let _ = presence.clear();
-            }
-            inner.worker = false;
-            return false;
-        }
-        let settings = self.store.settings().unwrap_or_default();
-        if !settings.discord_enabled {
-            if let Some(mut presence) = inner.presence.take() {
-                let _ = presence.clear();
-            }
-            return true;
-        }
-        let Some(client_id) = client_id() else {
-            inner.worker = false;
-            return false;
-        };
         let now = Instant::now();
-        if inner
-            .last_sent
-            .is_some_and(|last| now.duration_since(last) < HEARTBEAT)
-        {
-            return true;
-        }
-        let Some((started_at, server, game_pid)) = inner
-            .games
-            .last()
-            .map(|game| (game.started_at, game.server.clone(), game.pid))
-        else {
-            return true;
-        };
-        let rejected = inner
-            .presence
-            .as_ref()
-            .is_some_and(|presence| presence.rejected.load(Ordering::Relaxed));
-        if rejected && !inner.own_pid {
-            inner.own_pid = true;
-            inner.last_sent = None;
-            tracing::warn!(
-                "Rich Presence : pid du jeu refusé par Discord, retour au pid du launcher"
-            );
-            return true;
-        }
-        // Discord a redémarré (pipe fermée) : on repart tout de suite sur une connexion neuve.
-        if inner
-            .presence
-            .as_ref()
-            .is_some_and(|presence| !presence.alive.load(Ordering::Relaxed))
-        {
-            inner.presence = None;
-            inner.retry_at = None;
-        }
-        let pid = if inner.own_pid || game_pid == 0 {
-            std::process::id()
-        } else {
-            game_pid
-        };
-        let activity = activity(started_at, server.as_deref(), &settings.language);
-        inner.last_sent = Some(now);
-        if inner.presence.is_none() {
-            if inner.retry_at.is_some_and(|retry| now < retry) {
-                return true;
+        let settings = self.store.settings().unwrap_or_default();
+        let step = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return false;
+            };
+            // Discord a redémarré (pipe fermée) : on repart sur une connexion neuve.
+            if inner
+                .presence
+                .as_ref()
+                .is_some_and(|presence| !presence.alive.load(Ordering::Relaxed))
+            {
+                inner.presence = None;
+                inner.retry_at = None;
             }
-            match Presence::connect(client_id) {
-                Ok(presence) => {
-                    inner.presence = Some(presence);
-                    inner.retry_at = None;
+            let client = client_id();
+            if inner.games.is_empty() || client.is_none() {
+                inner.worker = false;
+                inner.last_sent = None;
+                match inner.presence.take() {
+                    Some(presence) => Step::Clear(presence),
+                    None => Step::Stop,
                 }
-                Err(error) => {
-                    tracing::debug!("Discord Rich Presence indisponible : {error}");
-                    inner.retry_at = Some(now + RECONNECT_DELAY);
+            } else if !settings.discord_enabled {
+                // Option désactivée : on efface sans arrêter le worker (réactivation immédiate).
+                match inner.presence.take() {
+                    Some(presence) => Step::ClearAndKeep(presence),
+                    None => Step::Idle,
+                }
+            } else if inner
+                .last_sent
+                .is_some_and(|last| now.duration_since(last) < HEARTBEAT)
+            {
+                Step::Idle
+            } else {
+                let rejected = inner
+                    .presence
+                    .as_ref()
+                    .is_some_and(|presence| presence.rejected.load(Ordering::Relaxed));
+                if rejected && !inner.own_pid {
+                    inner.own_pid = true;
+                    inner.last_sent = None;
+                    tracing::warn!(
+                        "Rich Presence : pid du jeu refusé par Discord, retour au pid du launcher"
+                    );
                     return true;
                 }
+                let (started_at, server, game_pid) = inner
+                    .games
+                    .last()
+                    .map(|game| (game.started_at, game.server.clone(), game.pid))
+                    .unwrap_or((0, None, 0));
+                let pid = if inner.own_pid || game_pid == 0 {
+                    std::process::id()
+                } else {
+                    game_pid
+                };
+                let activity = activity(started_at, server.as_deref(), &settings.language);
+                inner.last_sent = Some(now);
+                Step::Update {
+                    presence: inner.presence.take(),
+                    activity,
+                    pid,
+                    client: client.unwrap_or_default().to_string(),
+                    retry: inner.retry_at,
+                }
+            }
+        };
+        match step {
+            Step::Stop => false,
+            Step::Idle => true,
+            Step::Clear(mut presence) => {
+                let _ = presence.clear();
+                keep_connection(&self.inner, presence);
+                false
+            }
+            Step::ClearAndKeep(mut presence) => {
+                let _ = presence.clear();
+                keep_connection(&self.inner, presence);
+                true
+            }
+            Step::Update {
+                mut presence,
+                activity,
+                pid,
+                client,
+                retry,
+            } => {
+                if presence.is_none() {
+                    if retry.is_some_and(|retry| now < retry) {
+                        return true;
+                    }
+                    match Presence::connect(&client) {
+                        Ok(connection) => presence = Some(connection),
+                        Err(error) => {
+                            tracing::debug!("Discord Rich Presence indisponible : {error}");
+                            if let Ok(mut inner) = self.inner.lock() {
+                                inner.retry_at = Some(now + RECONNECT_DELAY);
+                            }
+                            return true;
+                        }
+                    }
+                }
+                if let Some(connection) = presence.as_mut() {
+                    if connection.send(activity, pid).is_err() {
+                        if let Ok(mut inner) = self.inner.lock() {
+                            inner.retry_at = Some(now + RECONNECT_DELAY);
+                        }
+                        return true;
+                    }
+                }
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.presence = presence;
+                }
+                true
             }
         }
-        if let Some(presence) = inner.presence.as_mut() {
-            if presence.send(activity, pid).is_err() {
-                inner.presence = None;
-                inner.retry_at = Some(now + RECONNECT_DELAY);
-            }
-        }
-        true
     }
 }
 

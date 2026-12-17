@@ -9,9 +9,7 @@ const LARGE_HEAP_MB: u32 = 12_288;
 
 const COMMON_FLAGS: &[&str] = &[
     "-XX:+ParallelRefProcEnabled",
-    "-XX:+DisableExplicitGC",
     "-XX:+AlwaysPreTouch",
-    "-XX:+PerfDisableSharedMem",
 ];
 
 const G1_STATIC_FLAGS: &[&str] = &[
@@ -38,7 +36,15 @@ const GC_SELECTORS: &[&str] = &[
     "-XX:+UseEpsilonGC",
 ];
 
-const MANAGED_FLAGS: &[&str] = COMMON_FLAGS;
+/// Flags gérés par le module performance : retirés puis réinjectés au lancement. Les deux
+/// derniers ne sont plus injectés (ils bloquaient la libération de mémoire native des mods)
+/// mais restent nettoyés s'ils traînent dans une configuration existante.
+const MANAGED_FLAGS: &[&str] = &[
+    "-XX:+ParallelRefProcEnabled",
+    "-XX:+AlwaysPreTouch",
+    "-XX:+DisableExplicitGC",
+    "-XX:+PerfDisableSharedMem",
+];
 
 const MANAGED_PREFIXES: &[&str] = &[
     "-XX:G1",
@@ -468,6 +474,17 @@ mod tests {
         apply_performance_jvm(&mut jvm, Some(8), GcPreset::G1, 21);
         assert_eq!(count(&jvm, "-XX:+UseG1GC"), 1);
         assert_eq!(count(&jvm, "-XX:ActiveProcessorCount=8"), 1);
+    }
+
+    #[test]
+    fn does_not_inject_native_memory_breaking_flags() {
+        let mut jvm = base_jvm("8192M");
+        jvm.push("-XX:+DisableExplicitGC".to_string());
+        jvm.push("-XX:+PerfDisableSharedMem".to_string());
+        apply_performance_jvm(&mut jvm, None, GcPreset::G1, 21);
+        assert!(!has(&jvm, "-XX:+DisableExplicitGC"));
+        assert!(!has(&jvm, "-XX:+PerfDisableSharedMem"));
+        assert!(has(&jvm, "-XX:+AlwaysPreTouch"));
     }
 
     #[test]

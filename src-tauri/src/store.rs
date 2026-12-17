@@ -1,5 +1,6 @@
 use crate::error::{AppError, Result, ResultExt};
-use crate::models::{Account, AppSettings, BackupEntry, Instance, ServerEntry};
+use crate::models::{Account, AppSettings, BackupEntry, Instance, RunningGame, ServerEntry};
+use chrono::Utc;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
@@ -117,6 +118,30 @@ impl Store {
     }
     pub fn save_backups(&self, value: &[BackupEntry]) -> Result<()> {
         self.write("backups.json", value)
+    }
+    pub fn running(&self) -> Result<Vec<RunningGame>> {
+        self.read("running.json", Vec::new())
+    }
+    pub fn save_running(&self, value: &[RunningGame]) -> Result<()> {
+        self.write("running.json", value)
+    }
+    pub fn add_running(&self, id: &str, pid: u32) {
+        let mut entries = self.running().unwrap_or_default();
+        entries.retain(|entry| entry.id != id);
+        entries.push(RunningGame {
+            id: id.to_string(),
+            pid,
+            started_at: Some(Utc::now()),
+        });
+        let _ = self.save_running(&entries);
+    }
+    pub fn remove_running(&self, id: &str) {
+        let mut entries = self.running().unwrap_or_default();
+        let before = entries.len();
+        entries.retain(|entry| entry.id != id);
+        if entries.len() != before {
+            let _ = self.save_running(&entries);
+        }
     }
 }
 

@@ -92,6 +92,16 @@ pub struct Instance {
     pub total_play_seconds: u64,
 }
 
+/// Jeu en cours d’exécution, persisté pour survivre à un redémarrage du launcher.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningGame {
+    pub id: String,
+    pub pid: u32,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceInput {

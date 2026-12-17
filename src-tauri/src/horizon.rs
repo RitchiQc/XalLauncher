@@ -1069,6 +1069,14 @@ pub(crate) async fn launch(
     state
         .discord
         .attach(&instance.id, pid, started_at, presence_server);
+    state.store.add_running(&instance.id, pid);
+    crate::hang::start(
+        app.clone(),
+        state.store.clone(),
+        instance.id.clone(),
+        pid,
+        None,
+    );
     let stdout = child
         .stdout
         .take()
