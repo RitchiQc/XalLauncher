@@ -228,8 +228,24 @@ export interface AppSettings {
   downloadConcurrency: number;
   discordEnabled: boolean;
   discordShowServer: boolean;
+  discordHoldSession: boolean;
+  discordIdlePresence: boolean;
   autoUpdate: boolean;
   showHorizonOfficialServer: boolean;
+}
+
+export interface DiscordStatus {
+  available: boolean;
+  enabled: boolean;
+  connected: boolean;
+  playing: boolean;
+  pidMode: "game" | "launcher";
+  lastError?: string | null;
+}
+
+export interface DiscordCompetitor {
+  name: string;
+  process: string;
 }
 
 export interface StorageInfo {

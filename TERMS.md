@@ -31,7 +31,7 @@ En téléchargeant, installant ou utilisant le Logiciel, vous acceptez les prés
 - Le Logiciel n’embarque **aucune télémétrie**, aucun profilage publicitaire et aucun envoi de données personnelles à Xaltar Studio.
 - Les données nécessaires au fonctionnement (paramètres, instances, mods, mondes, journaux, caches, sauvegardes, runtimes Java) sont stockées **localement**, dans un dossier configurable depuis les paramètres.
 - Les communications réseau se limitent aux services nécessaires : Microsoft/Xbox Live/Mojang, Modrinth, CurseForge, Horizon, GitHub (vérification des mises à jour) et, si vous l’activez, l’IPC local de Discord.
-- Le **Rich Presence Discord** est optionnel et activé par défaut. Il utilise uniquement l’IPC local de Discord (named pipe), n’établit aucune connexion réseau propre et ne transmet aucune donnée de compte. L’adresse du serveur rejoint n’y figure que si vous activez l’option correspondante, désactivée par défaut.
+- Le **Rich Presence Discord** est optionnel et activé par défaut. Il utilise uniquement l’IPC local de Discord (named pipe), n’établit aucune connexion réseau propre et ne transmet aucune donnée de compte. La session IPC est ouverte dès le démarrage du launcher (et non seulement pendant une partie) afin de conserver le créneau d’activité de Discord ; les options correspondantes se désactivent dans `Paramètres > Discord`. Le launcher lit localement la liste des processus (noms d’exécutables) pour signaler une application concurrente (Medal, CurseForge, Overwolf…), sans transmettre ni conserver cette liste. L’adresse du serveur rejoint n’y figure que si vous activez l’option correspondante, désactivée par défaut.
 
 ## 6. Contenus tiers
 

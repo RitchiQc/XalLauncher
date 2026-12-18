@@ -6,6 +6,7 @@ mod content;
 mod content_meta;
 mod crash;
 mod discord;
+mod discord_conflicts;
 mod download;
 mod error;
 mod gc_scan;
@@ -80,12 +81,19 @@ pub fn run() {
             let _ = app.asset_protocol_scope().allow_directory(root, true);
             let store = app.state::<AppState>().store.clone();
             tauri::async_runtime::spawn_blocking(move || content_meta::migrate_all(&store));
+            // Prend le créneau Rich Presence dès le démarrage : Discord ne retient que la
+            // première application connectée, une session ouverte à l'ouverture d'un jeu
+            // arrive trop tard face à Medal ou au CurseForge App.
+            app.state::<AppState>().discord.bootstrap();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             store::get_settings,
             hardware::hardware_info,
             discord::discord_available,
+            discord::discord_status,
+            discord::discord_open_registered_games,
+            discord_conflicts::discord_competitors,
             storage::storage_info,
             storage::change_storage_directory,
             storage::open_storage_folder,

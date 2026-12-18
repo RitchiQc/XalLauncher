@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { translateError } from "@/i18n/translate";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcScanReport, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>("update_settings", { settings }),
   discordAvailable: () => invoke<boolean>("discord_available"),
+  discordStatus: () => invoke<DiscordStatus>("discord_status"),
+  discordCompetitors: () => invoke<DiscordCompetitor[]>("discord_competitors"),
+  openDiscordRegisteredGames: () => invoke<boolean>("discord_open_registered_games"),
   hardwareInfo: () => invoke<HardwareInfo>("hardware_info"),
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   changeStorageDirectory: (path: string, migrate: boolean) => invoke<StorageInfo>("change_storage_directory", { path, migrate }),

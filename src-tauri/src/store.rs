@@ -175,7 +175,11 @@ pub fn update_settings(
         return Err(AppError::new("Paramètres d’apparence invalides"));
     }
     state.store.save_settings(&settings)?;
-    if !settings.discord_enabled {
+    if settings.discord_enabled {
+        // Réactive la session IPC immédiatement (Medal et consorts reprennent la main
+        // dès que la nôtre est fermée).
+        state.discord.bootstrap();
+    } else {
         state.discord.shutdown();
     }
     Ok(settings)
@@ -185,6 +189,17 @@ pub fn update_settings(
 mod tests {
     use super::Store;
     use crate::models::AppSettings;
+
+    #[test]
+    fn enables_the_discord_session_for_existing_settings() {
+        // Les `settings.json` écrits avant l'option ne contiennent pas les nouveaux champs.
+        let settings: AppSettings = serde_json::from_str(
+            r##"{"language":"fr","theme":"dark","accent":"#8b5cf6","reducedMotion":false,"downloadConcurrency":8,"discordEnabled":true,"autoUpdate":true}"##,
+        )
+        .unwrap();
+        assert!(settings.discord_hold_session);
+        assert!(!settings.discord_idle_presence);
+    }
 
     #[test]
     fn replaces_existing_settings() {

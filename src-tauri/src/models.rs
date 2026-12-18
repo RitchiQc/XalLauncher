@@ -198,6 +198,13 @@ pub struct AppSettings {
     pub discord_enabled: bool,
     #[serde(default)]
     pub discord_show_server: bool,
+    /// Session IPC conservée dès le démarrage : Discord ne retient qu'une application
+    /// Rich Presence, la première connectée.
+    #[serde(default = "default_true")]
+    pub discord_hold_session: bool,
+    /// Activité « prêt à jouer » hors partie, pour occuper le créneau Discord.
+    #[serde(default)]
+    pub discord_idle_presence: bool,
     pub auto_update: bool,
     #[serde(default)]
     pub show_horizon_official_server: bool,
@@ -213,6 +220,8 @@ impl Default for AppSettings {
             download_concurrency: 8,
             discord_enabled: true,
             discord_show_server: false,
+            discord_hold_session: true,
+            discord_idle_presence: false,
             auto_update: true,
             show_horizon_official_server: false,
         }

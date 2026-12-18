@@ -44,7 +44,7 @@ function setContext(overrides: Record<string, unknown> = {}) {
     setActiveAccountId: mocks.setActiveAccountId,
     settings: {
       language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
-      downloadConcurrency: 8, discordEnabled: false, autoUpdate: true, showHorizonOfficialServer: false,
+      downloadConcurrency: 8, discordEnabled: false, discordShowServer: false, discordHoldSession: true, discordIdlePresence: false, autoUpdate: true, showHorizonOfficialServer: false,
     },
     refreshAccounts: mocks.refreshAccounts,
     perform: mocks.perform,

@@ -8,13 +8,13 @@ import { api } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
 import { clearSkippedUpdate, skippedUpdateVersion } from "@/lib/updates";
 import { useLauncher } from "@/state/LauncherContext";
-import type { CurseforgeKeyStatus, HardwareInfo, StorageInfo } from "@/types";
+import type { CurseforgeKeyStatus, DiscordCompetitor, DiscordStatus, HardwareInfo, StorageInfo } from "@/types";
 
 const accents = ["#8b5cf6", "#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
 
 export function SettingsPage() {
   const { t } = useI18n();
-  const { settings, setSettings, perform, availableUpdate, updatePhase, updateProgress, updateStatus, checkUpdates } = useLauncher();
+  const { settings, setSettings, perform, notify, availableUpdate, updatePhase, updateProgress, updateStatus, checkUpdates } = useLauncher();
   const [form, setForm] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [storage, setStorage] = useState<StorageInfo>();
@@ -23,16 +23,38 @@ export function SettingsPage() {
   const [curseforgeKey, setCurseforgeKey] = useState("");
   const [curseforgeBusy, setCurseforgeBusy] = useState(false);
   const [discordAvailable, setDiscordAvailable] = useState<boolean>();
+  const [discord, setDiscord] = useState<DiscordStatus>();
+  const [competitors, setCompetitors] = useState<DiscordCompetitor[]>([]);
   const [system, setSystem] = useState<HardwareInfo>();
   useEffect(() => { void api.storageInfo().then(setStorage).catch(() => undefined); }, []);
   useEffect(() => { void api.curseforgeKeyStatus().then(setCurseforge).catch(() => undefined); }, []);
   useEffect(() => { void api.discordAvailable().then(setDiscordAvailable).catch(() => setDiscordAvailable(false)); }, []);
+  useEffect(() => {
+    void api.discordStatus().then(setDiscord).catch(() => undefined);
+    void api.discordCompetitors().then(setCompetitors).catch(() => undefined);
+  }, []);
   useEffect(() => { void api.hardwareInfo().then(setSystem).catch(() => undefined); }, []);
   const dirty = JSON.stringify(form) !== JSON.stringify(settings);
   function patch<K extends keyof typeof form>(key: K, value: (typeof form)[K]) { setForm((current) => ({ ...current, [key]: value })); }
   async function save() {
     setSaving(true); const result = await perform(() => api.saveSettings(form), t("toast.settingsSaved")); setSaving(false);
-    if (result) setSettings(result);
+    if (result) { setSettings(result); refreshDiscord(); }
+  }
+  function refreshDiscord() {
+    void api.discordStatus().then(setDiscord).catch(() => undefined);
+    void api.discordCompetitors().then(setCompetitors).catch(() => undefined);
+  }
+  function discordStatusText(): string {
+    if (discordAvailable === false) return t("settings.discord.unavailable");
+    if (!discord) return t("common.loading");
+    if (!discord.enabled) return t("settings.discord.statusDisabled");
+    if (!discord.connected) return t("settings.discord.statusWaiting");
+    if (discord.playing) return discord.pidMode === "game" ? t("settings.discord.statusGame") : t("settings.discord.statusLauncher");
+    return t("settings.discord.statusReady");
+  }
+  async function openRegisteredGames() {
+    const sent = await perform(() => api.openDiscordRegisteredGames());
+    if (!sent) notify(t("settings.discord.openRegisteredManual"), "info");
   }
   async function saveCurseforgeKey() {
     if (!curseforgeKey.trim()) return;
@@ -90,6 +112,10 @@ export function SettingsPage() {
     <section className="settings-section panel"><header><Gamepad2 /><div><h2>{t("settings.discord.title")}</h2><p>{t("settings.discord.description")}</p></div></header><div className="settings-body">
       <Toggle checked={form.discordEnabled} onChange={(value) => patch("discordEnabled", value)} label={t("settings.discord.enable")} disabled={discordAvailable === false} hint={discordAvailable === false ? t("settings.discord.unavailable") : t("settings.discord.enableHint")} />
       <Toggle checked={form.discordShowServer} onChange={(value) => patch("discordShowServer", value)} label={t("settings.discord.showServer")} disabled={!form.discordEnabled} hint={t("settings.discord.showServerHint")} />
+      <Toggle checked={form.discordHoldSession} onChange={(value) => patch("discordHoldSession", value)} label={t("settings.discord.holdSession")} disabled={!form.discordEnabled || discordAvailable === false} hint={t("settings.discord.holdSessionHint")} />
+      <Toggle checked={form.discordIdlePresence} onChange={(value) => patch("discordIdlePresence", value)} label={t("settings.discord.idlePresence")} disabled={!form.discordEnabled || discordAvailable === false} hint={t("settings.discord.idlePresenceHint")} />
+      <div className="setting-row"><span><strong>{t("settings.discord.status")}</strong><small>{discordStatusText()}</small>{discord?.lastError ? <small>{t("settings.discord.statusError", { code: discord.lastError })}</small> : null}</span><span className="info-pill">{discord?.connected ? <><Check size={14} />{t("settings.discord.statusConnected")}</> : t("settings.discord.statusIdle")}</span></div>
+      {competitors.length ? <div className="setting-row"><span><strong>{t("settings.discord.conflict")}</strong><small>{t("settings.discord.conflictHint", { apps: competitors.map((item) => item.name).join(", ") })}</small><small>{t("settings.discord.conflictSteps")}</small></span><Button variant="secondary" onClick={() => void openRegisteredGames()}><ExternalLink size={15} />{t("settings.discord.openRegistered")}</Button></div> : null}
       <div className="setting-row"><span><small>{t("settings.discord.priorityHint")} <button type="button" className="link-button" onClick={() => void openUrl("https://github.com/RitchiQc/XalLauncher#configuration-discord")}>{t("settings.discord.priorityLink")} <ExternalLink size={11} /></button></small></span></div>
     </div></section>
     <section className="settings-section panel"><header><KeyRound /><div><h2>{t("settings.curseforge.title")}</h2><p>{t("settings.curseforge.description")}</p></div></header><div className="settings-body">
