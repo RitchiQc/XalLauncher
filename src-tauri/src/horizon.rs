@@ -1066,9 +1066,10 @@ pub(crate) async fn launch(
     let presence_server = server_override
         .map(str::to_string)
         .or_else(|| instance.server_address.clone());
+    // Client natif Horizon : ni javaw.exe ni JVM, la détection Discord de Minecraft ne s'applique pas.
     state
         .discord
-        .attach(&instance.id, pid, started_at, presence_server);
+        .attach(&instance.id, pid, started_at, presence_server, false);
     state.store.add_running(&instance.id, pid);
     crate::hang::start(
         app.clone(),

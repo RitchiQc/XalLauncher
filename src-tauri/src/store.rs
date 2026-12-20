@@ -199,6 +199,7 @@ mod tests {
         .unwrap();
         assert!(settings.discord_hold_session);
         assert!(!settings.discord_idle_presence);
+        assert!(settings.discord_detect_game);
     }
 
     #[test]

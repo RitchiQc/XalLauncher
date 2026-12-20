@@ -205,6 +205,11 @@ pub struct AppSettings {
     /// Activité « prêt à jouer » hors partie, pour occuper le créneau Discord.
     #[serde(default)]
     pub discord_idle_presence: bool,
+    /// Faire reconnaître Minecraft par Discord comme jeu officiel : le jeu est lancé avec
+    /// `javaw.exe` et une propriété JVM inerte, ce qui rattache la carte au jeu et la
+    /// priorise face aux applications tierces (Medal, CurseForge…).
+    #[serde(default = "default_true")]
+    pub discord_detect_game: bool,
     pub auto_update: bool,
     #[serde(default)]
     pub show_horizon_official_server: bool,
@@ -222,6 +227,7 @@ impl Default for AppSettings {
             discord_show_server: false,
             discord_hold_session: true,
             discord_idle_presence: false,
+            discord_detect_game: true,
             auto_update: true,
             show_horizon_official_server: false,
         }

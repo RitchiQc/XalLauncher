@@ -293,6 +293,8 @@ struct Game {
     pid: u32,
     started_at: i64,
     server: Option<String>,
+    /// Le jeu a été lancé avec la détection Discord (javaw.exe + propriété inerte).
+    detected: bool,
 }
 
 /// Rich Presence entretenu pendant toute la vie du launcher : la session IPC est ouverte
@@ -313,6 +315,8 @@ pub struct Status {
     pub enabled: bool,
     pub connected: bool,
     pub playing: bool,
+    /// La partie en cours est lancée avec la détection Discord de Minecraft.
+    pub game_detected: bool,
     pub pid_mode: String,
     pub last_error: Option<String>,
 }
@@ -496,6 +500,7 @@ impl Discord {
         pid: u32,
         started_at: chrono::DateTime<chrono::Utc>,
         server: Option<String>,
+        detected: bool,
     ) {
         if !available() {
             return;
@@ -510,6 +515,7 @@ impl Discord {
             pid,
             started_at: started_at.timestamp_millis(),
             server: server.as_deref().and_then(display_server),
+            detected,
         });
         // Nouvelle partie : le pid du jeu est retenté même après un refus précédent.
         inner.own_pid = false;
@@ -580,6 +586,7 @@ impl Discord {
                 enabled: settings.discord_enabled,
                 connected: false,
                 playing: false,
+                game_detected: false,
                 pid_mode: "launcher".into(),
                 last_error: None,
             };
@@ -589,6 +596,7 @@ impl Discord {
             enabled: settings.discord_enabled,
             connected: inner.presence.is_some(),
             playing: !inner.games.is_empty(),
+            game_detected: inner.games.last().is_some_and(|game| game.detected),
             pid_mode: if inner.own_pid { "launcher" } else { "game" }.into(),
             last_error: inner.last_error.clone(),
         }
@@ -749,6 +757,7 @@ mod tests {
             pid,
             started_at: 0,
             server: None,
+            detected: false,
         }
     }
 

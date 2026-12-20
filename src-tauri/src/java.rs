@@ -108,6 +108,26 @@ fn java_executable(home: &Path) -> PathBuf {
         .join(if cfg!(windows) { "java.exe" } else { "java" })
 }
 
+/// Exécutable utilisé pour lancer le jeu. Sous Windows, `javaw.exe` (même JVM, sans
+/// console) est préféré à `java.exe` : c'est le nom de processus que Discord surveille
+/// pour reconnaître Minecraft comme jeu officiel. Les diagnostics (`hang.rs`) continuent
+/// d'utiliser `java.exe`.
+pub fn game_executable(java: &Path) -> PathBuf {
+    let console_java = java
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("java.exe"));
+    if !cfg!(windows) || !console_java {
+        return java.to_path_buf();
+    }
+    let windowed = java.with_file_name("javaw.exe");
+    if windowed.is_file() {
+        windowed
+    } else {
+        java.to_path_buf()
+    }
+}
+
 fn jdk_executable(home: &Path) -> PathBuf {
     home.join("bin")
         .join(if cfg!(windows) { "javac.exe" } else { "javac" })
@@ -325,3 +345,37 @@ fn extract_zip(archive: &Path, destination: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::game_executable;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn prefers_the_windowed_jvm_next_to_java_on_windows() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = directory.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let java = bin.join("java.exe");
+        fs::write(&java, b"").unwrap();
+        // Sans javaw.exe voisin, java.exe est conservé.
+        assert_eq!(game_executable(&java), java);
+        let javaw = bin.join("javaw.exe");
+        fs::write(&javaw, b"").unwrap();
+        if cfg!(windows) {
+            assert_eq!(game_executable(&java), javaw);
+            // Un chemin déjà en javaw.exe reste inchangé.
+            assert_eq!(game_executable(&javaw), javaw);
+        } else {
+            assert_eq!(game_executable(&java), java);
+        }
+    }
+
+    #[test]
+    fn keeps_custom_java_names_untouched() {
+        let custom = Path::new("/opt/jdk/bin/java");
+        assert_eq!(game_executable(custom), custom);
+    }
+}
+

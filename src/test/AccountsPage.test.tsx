@@ -44,7 +44,7 @@ function setContext(overrides: Record<string, unknown> = {}) {
     setActiveAccountId: mocks.setActiveAccountId,
     settings: {
       language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
-      downloadConcurrency: 8, discordEnabled: false, discordShowServer: false, discordHoldSession: true, discordIdlePresence: false, autoUpdate: true, showHorizonOfficialServer: false,
+      downloadConcurrency: 8, discordEnabled: false, discordShowServer: false, discordHoldSession: true, discordIdlePresence: false, discordDetectGame: true, autoUpdate: true, showHorizonOfficialServer: false,
     },
     refreshAccounts: mocks.refreshAccounts,
     perform: mocks.perform,
@@ -83,14 +83,14 @@ describe("AccountsPage", () => {
     await waitFor(() => expect(mocks.login).toHaveBeenCalledWith("browser"));
   });
 
-  it("bascule l’aperçu entre la cape et l’élytre", () => {
+  it("bascule l’aperçu entre la cape et l’élytra", () => {
     setContext({ accounts: [account], activeAccount: account, activeAccountId: account.id });
     render(<AccountsPage />);
 
     expect(screen.getByTestId("skin-preview")).toHaveAttribute("data-equipment", "cape");
     expect(screen.getByTestId("skin-preview")).toHaveAttribute("data-cape", "https://textures.minecraft.net/texture/cape-1");
 
-    fireEvent.click(screen.getByRole("button", { name: "Élytre" }));
+    fireEvent.click(screen.getByRole("button", { name: "Élytra" }));
     expect(screen.getByTestId("skin-preview")).toHaveAttribute("data-equipment", "elytra");
 
     fireEvent.click(screen.getByRole("button", { name: "Cape" }));

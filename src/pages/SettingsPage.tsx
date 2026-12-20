@@ -49,7 +49,10 @@ export function SettingsPage() {
     if (!discord) return t("common.loading");
     if (!discord.enabled) return t("settings.discord.statusDisabled");
     if (!discord.connected) return t("settings.discord.statusWaiting");
-    if (discord.playing) return discord.pidMode === "game" ? t("settings.discord.statusGame") : t("settings.discord.statusLauncher");
+    if (discord.playing) {
+      if (discord.pidMode !== "game") return t("settings.discord.statusLauncher");
+      return discord.gameDetected ? t("settings.discord.statusGameDetected") : t("settings.discord.statusGame");
+    }
     return t("settings.discord.statusReady");
   }
   async function openRegisteredGames() {
@@ -113,6 +116,7 @@ export function SettingsPage() {
       <Toggle checked={form.discordEnabled} onChange={(value) => patch("discordEnabled", value)} label={t("settings.discord.enable")} disabled={discordAvailable === false} hint={discordAvailable === false ? t("settings.discord.unavailable") : t("settings.discord.enableHint")} />
       <Toggle checked={form.discordShowServer} onChange={(value) => patch("discordShowServer", value)} label={t("settings.discord.showServer")} disabled={!form.discordEnabled} hint={t("settings.discord.showServerHint")} />
       <Toggle checked={form.discordHoldSession} onChange={(value) => patch("discordHoldSession", value)} label={t("settings.discord.holdSession")} disabled={!form.discordEnabled || discordAvailable === false} hint={t("settings.discord.holdSessionHint")} />
+      <Toggle checked={form.discordDetectGame} onChange={(value) => patch("discordDetectGame", value)} label={t("settings.discord.detectGame")} disabled={!form.discordEnabled} hint={t("settings.discord.detectGameHint")} />
       <Toggle checked={form.discordIdlePresence} onChange={(value) => patch("discordIdlePresence", value)} label={t("settings.discord.idlePresence")} disabled={!form.discordEnabled || discordAvailable === false} hint={t("settings.discord.idlePresenceHint")} />
       <div className="setting-row"><span><strong>{t("settings.discord.status")}</strong><small>{discordStatusText()}</small>{discord?.lastError ? <small>{t("settings.discord.statusError", { code: discord.lastError })}</small> : null}</span><span className="info-pill">{discord?.connected ? <><Check size={14} />{t("settings.discord.statusConnected")}</> : t("settings.discord.statusIdle")}</span></div>
       {competitors.length ? <div className="setting-row"><span><strong>{t("settings.discord.conflict")}</strong><small>{t("settings.discord.conflictHint", { apps: competitors.map((item) => item.name).join(", ") })}</small><small>{t("settings.discord.conflictSteps")}</small></span><Button variant="secondary" onClick={() => void openRegisteredGames()}><ExternalLink size={15} />{t("settings.discord.openRegistered")}</Button></div> : null}

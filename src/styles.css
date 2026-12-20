@@ -161,7 +161,7 @@
 .content-updates-skipped{display:flex;align-items:center;gap:5px;font-size:9px;color:#e8a13c;background:#e8a13c12;border:1px solid #e8a13c33;padding:7px 10px;border-radius:8px;margin:-6px 0 12px}
 .content-row-update{background:color-mix(in srgb,var(--accent) 7%,var(--panel));box-shadow:inset 3px 0 var(--accent)}
 
-/* Capes : aperçu Cape / Élytre et vignette survolée */
+/* Capes : aperçu Cape / Élytra et vignette survolée */
 .cape-preview-info{min-width:0}
 .cape-preview-toolbar{margin:2px 0 13px}
 .cape-preview-badge{display:flex;align-items:center;gap:6px;color:var(--accent);font-size:10px;margin:0 0 10px}

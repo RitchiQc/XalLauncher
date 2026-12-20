@@ -410,6 +410,27 @@ fn ignore_game_jar(jvm: &mut [String], jar_name: &str) {
     }
 }
 
+/// Classe principale de Minecraft vanilla. Discord reconnaît le jeu officiel lorsqu'un
+/// processus `javaw.exe` porte cette chaîne dans sa ligne de commande.
+pub(crate) const VANILLA_MAIN_CLASS: &str = "net.minecraft.client.main.Main";
+
+/// Propriété JVM inerte ajoutée aux lancements de loaders (Fabric fournit déjà
+/// `-DFabricMcEmu= net.minecraft.client.main.Main`) : elle place la classe principale
+/// vanilla sur la ligne de commande du processus pour que Discord rattache la carte au
+/// jeu officiel au lieu de la traiter comme une application tierce.
+pub(crate) const DISCORD_DETECTION_ARGUMENT: &str =
+    "-DXalDiscord=net.minecraft.client.main.Main";
+
+/// Décide si la propriété de détection Discord doit être ajoutée directement à la ligne
+/// de commande. Vanilla porte déjà la classe principale ; un argument placé dans
+/// `@jvm-args.txt` reste invisible sur la ligne de commande du processus.
+pub(crate) fn needs_discord_hint(main_class: &str, inline_jvm: &[String]) -> bool {
+    main_class != VANILLA_MAIN_CLASS
+        && !inline_jvm
+            .iter()
+            .any(|argument| argument.contains(VANILLA_MAIN_CLASS))
+}
+
 fn resolve_main_class(profiles: &[Value]) -> Result<String> {
     profiles
         .iter()
@@ -749,11 +770,22 @@ pub async fn launch_instance(
         fs::write(&argument_file, content)?;
     }
 
-    let mut command = Command::new(&java);
+    let settings = state.store.settings().unwrap_or_default();
+    let inline_jvm: &[String] = if use_argument_file { &[] } else { &jvm };
+    let discord_detection = cfg!(windows)
+        && settings.discord_enabled
+        && settings.discord_detect_game
+        && needs_discord_hint(&main_class, inline_jvm);
+
+    let mut command = Command::new(crate::java::game_executable(&java));
     if use_argument_file {
         command.arg(format!("@{}", argument_file.to_string_lossy()));
     } else {
         command.args(&jvm);
+    }
+    if discord_detection {
+        // Hors fichier d'arguments : Discord lit la ligne de commande du processus.
+        command.arg(DISCORD_DETECTION_ARGUMENT);
     }
     command
         .arg(main_class)
@@ -797,7 +829,9 @@ pub async fn launch_instance(
     let presence_server = server_override
         .clone()
         .or_else(|| instance.server_address.clone());
-    state.discord.attach(&id, pid, started_at, presence_server);
+    state
+        .discord
+        .attach(&id, pid, started_at, presence_server, discord_detection);
     state.store.add_running(&id, pid);
     crate::hang::start(
         app.clone(),
@@ -1128,8 +1162,8 @@ pub async fn read_instance_log(
 #[cfg(test)]
 mod tests {
     use super::{
-        ignore_game_jar, quick_play_supported, rules_allow, server_arguments, substitute,
-        validate_artifact_path,
+        ignore_game_jar, needs_discord_hint, quick_play_supported, rules_allow, server_arguments,
+        substitute, validate_artifact_path, DISCORD_DETECTION_ARGUMENT, VANILLA_MAIN_CLASS,
     };
     use serde_json::json;
 
@@ -1209,5 +1243,30 @@ mod tests {
         assert!(server_arguments("play.example.fr:25565:25565", true).is_err());
         assert!(server_arguments("play.example.fr:0", true).is_err());
         assert!(server_arguments("", true).is_err());
+    }
+
+    #[test]
+    fn adds_the_discord_hint_only_for_loaders_missing_the_main_class() {
+        assert!(
+            !needs_discord_hint(VANILLA_MAIN_CLASS, &[]),
+            "vanilla porte déjà la classe principale sur la ligne de commande"
+        );
+        let fabric = vec!["-DFabricMcEmu= net.minecraft.client.main.Main".to_string()];
+        assert!(!needs_discord_hint(
+            "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            &fabric
+        ));
+        let neoforge = vec!["-DignoreList=client-extra".to_string()];
+        assert!(needs_discord_hint(
+            "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            &neoforge
+        ));
+        assert!(needs_discord_hint("net.minecraft.launchwrapper.Launch", &[]));
+    }
+
+    #[test]
+    fn discord_hint_carries_the_vanilla_main_class() {
+        assert!(DISCORD_DETECTION_ARGUMENT.contains(VANILLA_MAIN_CLASS));
+        assert!(DISCORD_DETECTION_ARGUMENT.starts_with("-D"));
     }
 }

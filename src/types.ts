@@ -230,6 +230,7 @@ export interface AppSettings {
   discordShowServer: boolean;
   discordHoldSession: boolean;
   discordIdlePresence: boolean;
+  discordDetectGame: boolean;
   autoUpdate: boolean;
   showHorizonOfficialServer: boolean;
 }
@@ -239,6 +240,7 @@ export interface DiscordStatus {
   enabled: boolean;
   connected: boolean;
   playing: boolean;
+  gameDetected: boolean;
   pidMode: "game" | "launcher";
   lastError?: string | null;
 }
