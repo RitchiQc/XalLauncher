@@ -66,9 +66,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AccountsPage", () => {
-  it("conserve le code d’appareil comme mode par défaut", async () => {
+  it("propose la fenêtre Microsoft intégrée comme mode par défaut", async () => {
     render(<AccountsPage />);
     fireEvent.click(screen.getByRole("button", { name: /connexion microsoft/i }));
+    expect(screen.getByText(/Microsoft vous propose de le créer au même moment/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /ouvrir la fenêtre microsoft/i }));
+    await waitFor(() => expect(mocks.login).toHaveBeenCalledWith("xbox"));
+  });
+
+  it("conserve le code d’appareil comme mode de repli", async () => {
+    render(<AccountsPage />);
+    fireEvent.click(screen.getByRole("button", { name: /connexion microsoft/i }));
+    fireEvent.click(screen.getByRole("button", { name: /utiliser le code d’appareil/i }));
     expect(screen.queryByText("Identifiant d’application Microsoft Entra")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /continuer avec microsoft/i }));
     await waitFor(() => expect(mocks.login).toHaveBeenCalledWith("device"));
@@ -77,6 +86,7 @@ describe("AccountsPage", () => {
   it("ouvre directement la page Microsoft en mode autre compte", async () => {
     render(<AccountsPage />);
     fireEvent.click(screen.getByRole("button", { name: /connexion microsoft/i }));
+    fireEvent.click(screen.getByRole("button", { name: /utiliser le code d’appareil/i }));
     fireEvent.click(screen.getByRole("button", { name: /utiliser un autre compte microsoft/i }));
     expect(screen.getByRole("button", { name: /ouvrir la page microsoft/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /ouvrir la page microsoft/i }));

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowLeft, Check, Copy, ExternalLink, Eye, Feather, Plus, RefreshCw, ShieldCheck, Shirt, Trash2, UserRound } from "lucide-react";
+import { ArrowLeft, Check, Copy, ExternalLink, Eye, Feather, LogIn, Plus, RefreshCw, ShieldCheck, Shirt, Trash2, UserRound } from "lucide-react";
 import { CapeThumbnail } from "@/components/CapeThumbnail";
 import { PlayerHead } from "@/components/PlayerHead";
 import { SkinPreview, type SkinBackEquipment } from "@/components/SkinPreview";
@@ -16,7 +16,7 @@ export function AccountsPage() {
   const { t } = useI18n();
   const { accounts, activeAccount, activeAccountId, setActiveAccountId, refreshAccounts, perform, deviceCode, clearDeviceCode } = useLauncher();
   const [adding, setAdding] = useState(false);
-  const [mode, setMode] = useState<LoginMode>("device");
+  const [mode, setMode] = useState<LoginMode>("xbox");
   const [busy, setBusy] = useState(false);
   const [capeBusy, setCapeBusy] = useState(false);
   const [equipment, setEquipment] = useState<SkinBackEquipment>("cape");
@@ -24,7 +24,7 @@ export function AccountsPage() {
   useEffect(() => { setEquipment("cape"); setPreviewCapeId(undefined); }, [activeAccountId]);
 
   function openLogin() {
-    setMode("device");
+    setMode("xbox");
     clearDeviceCode();
     setAdding(true);
   }
@@ -67,11 +67,15 @@ export function AccountsPage() {
     </> : <EmptyState icon={<UserRound size={32} />} title={t("accounts.emptyTitle")} description={t("accounts.emptyDescription")} action={<Button onClick={openLogin}><Plus size={17} />{t("accounts.loginMicrosoft")}</Button>} />}
     {adding ? <Modal
       title={t("accounts.loginTitle")}
-      description={mode === "browser" ? t("accounts.browserDescription") : t("accounts.deviceDescription")}
-      onClose={() => { if (!busy) { setAdding(false); setMode("device"); clearDeviceCode(); } }}
+      description={mode === "xbox" ? t("accounts.xboxDescription") : mode === "browser" ? t("accounts.browserDescription") : t("accounts.deviceDescription")}
+      onClose={() => { if (!busy) { setAdding(false); setMode("xbox"); clearDeviceCode(); } }}
     >
       <small className="auth-integrated">{t("accounts.integrated")}</small>
-      {mode === "device" ? <>
+      {mode === "xbox" ? <div className="auth-alternative auth-browser">
+        <p>{t("accounts.xboxParagraph")}</p>
+        <small>{t("accounts.xboxNote")}</small>
+        <Button variant="ghost" disabled={busy} onClick={() => changeMode("device")}><ArrowLeft size={16} />{t("accounts.useDeviceCode")}</Button>
+      </div> : mode === "device" ? <>
         {deviceCode ? <div className="device-code">
           <span>{t("accounts.deviceInstructions")}</span>
           <strong>{deviceCode.userCode}</strong>
@@ -85,17 +89,20 @@ export function AccountsPage() {
         <div className="auth-alternative">
           <span>{t("accounts.otherAccount")}</span>
           <Button variant="secondary" disabled={busy} onClick={() => changeMode("browser")}><UserRound size={16} />{t("accounts.useOther")}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => changeMode("xbox")}><LogIn size={16} />{t("accounts.useXboxWindow")}</Button>
         </div>
       </> : <div className="auth-alternative auth-browser">
         <p>{t("accounts.browserParagraph")}</p>
         <small>{t("accounts.browserNote")}</small>
-        <Button variant="ghost" disabled={busy} onClick={() => changeMode("device")}><ArrowLeft size={16} />{t("accounts.backToDevice")}</Button>
+        <Button variant="ghost" disabled={busy} onClick={() => changeMode("xbox")}><ArrowLeft size={16} />{t("accounts.useXboxWindow")}</Button>
       </div>}
       <footer className="modal-footer">
-        {busy ? <Button variant="secondary" onClick={() => void cancelLogin()}>{t("accounts.cancel")}</Button> : <Button variant="secondary" onClick={() => { setAdding(false); setMode("device"); clearDeviceCode(); }}>{t("accounts.close")}</Button>}
+        {busy ? <Button variant="secondary" onClick={() => void cancelLogin()}>{t("accounts.cancel")}</Button> : <Button variant="secondary" onClick={() => { setAdding(false); setMode("xbox"); clearDeviceCode(); }}>{t("accounts.close")}</Button>}
         {mode === "browser"
           ? <Button onClick={() => void login()} loading={busy}>{busy ? t("accounts.waitingBrowser") : t("accounts.openMicrosoftPage")}</Button>
-          : <Button onClick={() => void login()} loading={busy}>{deviceCode ? t("accounts.connecting") : t("accounts.continueMicrosoft")}</Button>}
+          : mode === "xbox"
+            ? <Button onClick={() => void login()} loading={busy}>{busy ? t("accounts.waitingMicrosoft") : t("accounts.openXboxWindow")}</Button>
+            : <Button onClick={() => void login()} loading={busy}>{deviceCode ? t("accounts.connecting") : t("accounts.continueMicrosoft")}</Button>}
       </footer>
     </Modal> : null}
   </div>;

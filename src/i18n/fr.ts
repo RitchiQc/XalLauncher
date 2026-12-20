@@ -376,6 +376,13 @@ export const fr = {
   "accounts.openMicrosoftPage": "Ouvrir la page Microsoft",
   "accounts.connecting": "Connexion en cours…",
   "accounts.continueMicrosoft": "Continuer avec Microsoft",
+  "accounts.xboxDescription": "Une fenêtre Microsoft s’ouvre dans XalLauncher : connectez-vous avec le compte qui possède Minecraft. Si le compte n’a pas encore de profil Xbox, Microsoft vous propose de le créer au même moment.",
+  "accounts.xboxParagraph": "Le même parcours que le launcher officiel Minecraft : la fenêtre Microsoft gère aussi la création du profil Xbox (gamertag) quand le compte n’en a pas encore.",
+  "accounts.xboxNote": "La saisie se fait uniquement sur les pages officielles Microsoft, dans une fenêtre dédiée à XalLauncher. Le launcher ne demande jamais votre mot de passe.",
+  "accounts.useDeviceCode": "Utiliser le code d’appareil",
+  "accounts.useXboxWindow": "Fenêtre Microsoft (recommandé)",
+  "accounts.openXboxWindow": "Ouvrir la fenêtre Microsoft",
+  "accounts.waitingMicrosoft": "Connexion dans la fenêtre Microsoft…",
 
   "form.editTitle": "Modifier l’instance",
   "form.newTitle": "Nouvelle instance",

@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const SERVICE: &str = "studio.xaltar.xallauncher";
@@ -25,6 +27,13 @@ const AUTHORIZE_ENDPOINT: &str =
     "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
 const CHUNK_SIZE: usize = 1000;
 const BROWSER_TIMEOUT_SECONDS: u64 = 180;
+const XBOX_LIVE_AUTHORIZE_ENDPOINT: &str = "https://login.live.com/oauth20_authorize.srf";
+const XBOX_LIVE_TOKEN_ENDPOINT: &str = "https://login.live.com/oauth20_token.srf";
+const XBOX_LIVE_DESKTOP_REDIRECT: &str = "https://login.live.com/oauth20_desktop.srf";
+const XBOX_LIVE_CLIENT_ID: &str = "00000000402b5328";
+const XBOX_LIVE_SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
+const XBOX_LIVE_WINDOW_LABEL: &str = "xal-xbox-login";
+const XBOX_LIVE_TIMEOUT_SECONDS: u64 = 600;
 
 pub(crate) fn default_microsoft_client_id() -> String {
     option_env!("XAL_MICROSOFT_CLIENT_ID")
@@ -99,6 +108,54 @@ fn parse_oauth_callback(request_target: &str, expected_state: &str) -> Result<St
         return Err(AppError::new(
             "Réponse Microsoft invalide : état de sécurité incorrect",
         ));
+    }
+    code.ok_or_else(|| AppError::new("Réponse Microsoft incomplète : code absent"))
+}
+
+fn xbox_live_authorize_url(state: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(XBOX_LIVE_AUTHORIZE_ENDPOINT)
+        .map_err(|error| AppError::new(format!("URL Microsoft invalide : {error}")))?;
+    url.query_pairs_mut()
+        .append_pair("lw", "1")
+        .append_pair("fl", "dob,easi2")
+        .append_pair("xsup", "1")
+        .append_pair("nopa", "2")
+        .append_pair("prompt", "select_account")
+        .append_pair("client_id", XBOX_LIVE_CLIENT_ID)
+        .append_pair("response_type", "code")
+        .append_pair("scope", XBOX_LIVE_SCOPE)
+        .append_pair("redirect_uri", XBOX_LIVE_DESKTOP_REDIRECT)
+        .append_pair("state", state);
+    Ok(url)
+}
+
+fn parse_xbox_live_callback(url: &reqwest::Url, expected_state: &str) -> Result<String> {
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            "error" => error = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(error) = error {
+        return Err(AppError::new(if error == "access_denied" {
+            "Connexion annulée dans la fenêtre Microsoft".to_string()
+        } else {
+            format!("Connexion Microsoft refusée : {error}")
+        }));
+    }
+    // Le redirect_uri du client public du launcher officiel ne pointe pas vers le launcher :
+    // seul le code est exploitable, l'état de sécurité vérifie que la réponse vient de notre demande.
+    if let Some(state) = state {
+        if state != expected_state {
+            return Err(AppError::new(
+                "Réponse Microsoft invalide : état de sécurité incorrect",
+            ));
+        }
     }
     code.ok_or_else(|| AppError::new("Réponse Microsoft incomplète : code absent"))
 }
@@ -202,11 +259,24 @@ async fn wait_for_oauth_code(
     }
 }
 
+/// Origine des jetons Microsoft : détermine l'endpoint de renouvellement et le format du RpsTicket.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+enum AuthFlow {
+    /// Application Entra de XalLauncher (`login.microsoftonline.com/consumers`, scope XboxLive.signin).
+    #[default]
+    Entra,
+    /// Flux Xbox Live du launcher officiel Minecraft (`login.live.com`, scope MBI_SSL).
+    XboxLive,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Credentials {
     refresh_token: String,
     minecraft_token: String,
     expires_at: chrono::DateTime<Utc>,
+    #[serde(default)]
+    flow: AuthFlow,
 }
 
 #[derive(Deserialize)]
@@ -445,6 +515,83 @@ async fn browser_login(
     Ok(response.json().await?)
 }
 
+async fn wait_until_window_closed(app: &AppHandle, label: &str) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        if app.get_webview_window(label).is_none() {
+            return;
+        }
+    }
+}
+
+/// Connexion façon launcher officiel Minecraft : fenêtre Microsoft intégrée sur le flux Xbox Live
+/// (`login.live.com`, scope MBI_SSL). Ce parcours inclut la création du profil Xbox (gamertag)
+/// quand le compte Microsoft n'en a pas encore, ce qui évite l'erreur XSTS 2148916233.
+async fn xbox_live_login(
+    client: &reqwest::Client,
+    app: &AppHandle,
+    state: &crate::AppState,
+) -> Result<TokenResponse> {
+    let csrf_state = Uuid::new_v4().to_string();
+    let url = xbox_live_authorize_url(&csrf_state)?;
+    let target = tauri::Url::parse(url.as_str())
+        .map_err(|error| AppError::new(format!("URL Microsoft invalide : {error}")))?;
+    if let Some(existing) = app.get_webview_window(XBOX_LIVE_WINDOW_LABEL) {
+        let _ = existing.close();
+    }
+    let (sender, receiver) = oneshot::channel::<Result<String>>();
+    let sender = Arc::new(Mutex::new(Some(sender)));
+    let expected_state = csrf_state.clone();
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        XBOX_LIVE_WINDOW_LABEL,
+        tauri::WebviewUrl::External(target),
+    )
+    .title("Microsoft — XalLauncher")
+    .inner_size(520.0, 800.0)
+    .center()
+    .on_navigation(move |navigated| {
+        if navigated.as_str().starts_with(XBOX_LIVE_DESKTOP_REDIRECT) {
+            if let Ok(mut guard) = sender.lock() {
+                if let Some(sender) = guard.take() {
+                    let _ = sender.send(parse_xbox_live_callback(navigated, &expected_state));
+                }
+            }
+            return false;
+        }
+        true
+    })
+    .build()
+    .map_err(|error| AppError::new(format!("Ouverture de la fenêtre Microsoft impossible : {error}")))?;
+    let code = tokio::select! {
+        result = receiver => result
+            .unwrap_or_else(|_| Err(AppError::new("Fenêtre Microsoft fermée avant la connexion"))),
+        _ = wait_until_cancelled(&state.auth_cancel) => Err(AppError::new("Connexion annulée")),
+        _ = wait_until_window_closed(app, XBOX_LIVE_WINDOW_LABEL) => {
+            Err(AppError::new("Fenêtre Microsoft fermée avant la connexion"))
+        }
+        _ = tokio::time::sleep(std::time::Duration::from_secs(XBOX_LIVE_TIMEOUT_SECONDS)) => {
+            Err(AppError::new("Délai dépassé : aucune réponse de la fenêtre Microsoft"))
+        }
+    };
+    let _ = window.close();
+    let code = code?;
+    let response = client
+        .post(XBOX_LIVE_TOKEN_ENDPOINT)
+        .form(&[
+            ("client_id", XBOX_LIVE_CLIENT_ID),
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", XBOX_LIVE_DESKTOP_REDIRECT),
+            ("scope", XBOX_LIVE_SCOPE),
+        ])
+        .send()
+        .await
+        .context("Échange du code Microsoft")?;
+    let response = ensure_auth_success(response, "Connexion Microsoft dans la fenêtre").await?;
+    Ok(response.json().await?)
+}
+
 fn save_account(
     state: &crate::AppState,
     account: &Account,
@@ -466,12 +613,16 @@ pub async fn begin_microsoft_login(
 ) -> Result<Account> {
     let client_id = default_microsoft_client_id();
     state.auth_cancel.store(false, Ordering::SeqCst);
-    let token = if mode.as_deref() == Some("browser") {
-        browser_login(&client_id, &app, &state).await?
-    } else {
-        device_code_login(&client_id, &app, &state).await?
+    let flow = match mode.as_deref() {
+        Some("xbox") => AuthFlow::XboxLive,
+        _ => AuthFlow::Entra,
     };
-    let (account, credentials) = minecraft_account(&state.client, token).await?;
+    let token = match mode.as_deref() {
+        Some("xbox") => xbox_live_login(&state.client, &app, &state).await?,
+        Some("browser") => browser_login(&client_id, &app, &state).await?,
+        _ => device_code_login(&client_id, &app, &state).await?,
+    };
+    let (account, credentials) = minecraft_account(&state.client, token, flow).await?;
     save_account(&state, &account, &credentials)?;
     Ok(account)
 }
@@ -481,19 +632,46 @@ pub fn cancel_microsoft_login(state: tauri::State<'_, crate::AppState>) {
     state.auth_cancel.store(true, Ordering::SeqCst);
 }
 
-async fn minecraft_account(
-    client: &reqwest::Client,
-    token: TokenResponse,
-) -> Result<(Account, Credentials)> {
-    let xbl_response = client.post("https://user.auth.xboxlive.com/user/authenticate")
+async fn xbox_live_user_token(client: &reqwest::Client, ticket: String) -> Result<Value> {
+    let response = client
+        .post("https://user.auth.xboxlive.com/user/authenticate")
         .json(&json!({
-            "Properties": { "AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": format!("d={}", token.access_token) },
+            "Properties": { "AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": ticket },
             "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT"
-        })).send().await?;
-    let xbl: Value = ensure_auth_success(xbl_response, "Authentification Xbox Live")
+        }))
+        .send()
+        .await?;
+    let value = ensure_auth_success(response, "Authentification Xbox Live")
         .await?
         .json()
         .await?;
+    Ok(value)
+}
+
+/// Le flux Xbox Live (MBI_SSL) transmet le jeton tel quel ; le flux Entra utilise le préfixe `d=`.
+/// En cas de refus du jeton brut, on retente avec le préfixe pour rester compatible.
+async fn authenticate_xbox_live(
+    client: &reqwest::Client,
+    access_token: &str,
+    flow: AuthFlow,
+) -> Result<Value> {
+    match flow {
+        AuthFlow::Entra => xbox_live_user_token(client, format!("d={access_token}")).await,
+        AuthFlow::XboxLive => match xbox_live_user_token(client, access_token.to_string()).await {
+            Ok(value) => Ok(value),
+            Err(bare_error) => xbox_live_user_token(client, format!("d={access_token}"))
+                .await
+                .map_err(|_| bare_error),
+        },
+    }
+}
+
+async fn minecraft_account(
+    client: &reqwest::Client,
+    token: TokenResponse,
+    flow: AuthFlow,
+) -> Result<(Account, Credentials)> {
+    let xbl = authenticate_xbox_live(client, &token.access_token, flow).await?;
     let xbl_token = required_string(&xbl, "Token")?;
     let user_hash = required_string(&xbl, "/DisplayClaims/xui/0/uhs")?;
 
@@ -566,6 +744,7 @@ async fn minecraft_account(
             .ok_or_else(|| AppError::new("Microsoft n’a pas fourni de jeton de renouvellement"))?,
         minecraft_token,
         expires_at: account.expires_at,
+        flow,
     };
     Ok((account, credentials))
 }
@@ -647,23 +826,38 @@ pub async fn valid_token(state: &crate::AppState, account_id: &str) -> Result<(A
         return Ok((account, credentials.minecraft_token));
     }
     let client_id = default_microsoft_client_id();
-    let response = state
-        .client
-        .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
-        .form(&[
-            ("client_id", client_id.as_str()),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", credentials.refresh_token.as_str()),
-            ("scope", "XboxLive.signin offline_access"),
-        ])
-        .send()
-        .await?;
+    let flow = credentials.flow;
+    let response = match flow {
+        AuthFlow::XboxLive => state
+            .client
+            .post(XBOX_LIVE_TOKEN_ENDPOINT)
+            .form(&[
+                ("client_id", XBOX_LIVE_CLIENT_ID),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", credentials.refresh_token.as_str()),
+                ("scope", XBOX_LIVE_SCOPE),
+                ("redirect_uri", XBOX_LIVE_DESKTOP_REDIRECT),
+            ])
+            .send()
+            .await?,
+        AuthFlow::Entra => state
+            .client
+            .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
+            .form(&[
+                ("client_id", client_id.as_str()),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", credentials.refresh_token.as_str()),
+                ("scope", "XboxLive.signin offline_access"),
+            ])
+            .send()
+            .await?,
+    };
     let token: TokenResponse =
         ensure_auth_success(response, "Renouvellement de la session Microsoft")
             .await?
             .json()
             .await?;
-    let (account, credentials) = minecraft_account(&state.client, token).await?;
+    let (account, credentials) = minecraft_account(&state.client, token, flow).await?;
     save_credentials(account_id, &credentials)?;
     let mut accounts = state.store.accounts()?;
     if let Some(stored) = accounts.iter_mut().find(|item| item.id == account_id) {
@@ -751,9 +945,10 @@ pub async fn set_active_cape(
 mod tests {
     use super::{
         authorize_url, default_microsoft_client_id, delete_credentials, escape_html, join_secret,
-        parse_oauth_callback, pkce_challenge, pkce_pair, read_credentials, read_secret,
-        save_credentials, secure_texture_url, split_secret, Credentials, Duration, Utc,
-        DEVICE_CODE_GRANT,
+        parse_oauth_callback, parse_xbox_live_callback, pkce_challenge, pkce_pair,
+        read_credentials, read_secret, save_credentials, secure_texture_url, split_secret,
+        xbox_live_authorize_url, AuthFlow, Credentials, Duration, Utc, DEVICE_CODE_GRANT,
+        XBOX_LIVE_CLIENT_ID, XBOX_LIVE_DESKTOP_REDIRECT, XBOX_LIVE_SCOPE,
     };
 
     #[test]
@@ -844,6 +1039,92 @@ mod tests {
     }
 
     #[test]
+    fn builds_xbox_live_authorize_url() {
+        let url = xbox_live_authorize_url("state-value").expect("url");
+        assert_eq!(
+            url.host_str(),
+            Some("login.live.com")
+        );
+        assert_eq!(url.path(), "/oauth20_authorize.srf");
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs.get("client_id").map(String::as_str),
+            Some(XBOX_LIVE_CLIENT_ID)
+        );
+        assert_eq!(pairs.get("client_id").map(String::as_str), Some("00000000402b5328"));
+        assert_eq!(pairs.get("scope").map(String::as_str), Some(XBOX_LIVE_SCOPE));
+        assert_eq!(
+            pairs.get("scope").map(String::as_str),
+            Some("service::user.auth.xboxlive.com::MBI_SSL")
+        );
+        assert_eq!(
+            pairs.get("redirect_uri").map(String::as_str),
+            Some(XBOX_LIVE_DESKTOP_REDIRECT)
+        );
+        assert_eq!(pairs.get("response_type").map(String::as_str), Some("code"));
+        assert_eq!(pairs.get("state").map(String::as_str), Some("state-value"));
+        assert_eq!(pairs.get("prompt").map(String::as_str), Some("select_account"));
+        assert_eq!(pairs.get("lw").map(String::as_str), Some("1"));
+        assert_eq!(pairs.get("xsup").map(String::as_str), Some("1"));
+        assert_eq!(pairs.get("nopa").map(String::as_str), Some("2"));
+        assert_eq!(pairs.get("fl").map(String::as_str), Some("dob,easi2"));
+    }
+
+    #[test]
+    fn parses_xbox_live_callback_code() {
+        let url = reqwest::Url::parse(
+            "https://login.live.com/oauth20_desktop.srf?code=M.C528_BAY.2.U&state=expected",
+        )
+        .expect("url");
+        assert_eq!(
+            parse_xbox_live_callback(&url, "expected").expect("code"),
+            "M.C528_BAY.2.U"
+        );
+    }
+
+    #[test]
+    fn parses_xbox_live_callback_without_state() {
+        let url = reqwest::Url::parse("https://login.live.com/oauth20_desktop.srf?code=abc").unwrap();
+        assert_eq!(parse_xbox_live_callback(&url, "expected").expect("code"), "abc");
+    }
+
+    #[test]
+    fn rejects_xbox_live_callback_with_wrong_state() {
+        let url = reqwest::Url::parse(
+            "https://login.live.com/oauth20_desktop.srf?code=abc&state=other",
+        )
+        .unwrap();
+        assert!(parse_xbox_live_callback(&url, "expected").is_err());
+    }
+
+    #[test]
+    fn reports_xbox_live_callback_cancellation() {
+        let url = reqwest::Url::parse(
+            "https://login.live.com/oauth20_desktop.srf?error=access_denied&state=expected",
+        )
+        .unwrap();
+        let error = parse_xbox_live_callback(&url, "expected").expect_err("error");
+        assert_eq!(
+            error.to_string(),
+            "Connexion annulée dans la fenêtre Microsoft"
+        );
+    }
+
+    #[test]
+    fn defaults_legacy_credentials_to_entra_flow() {
+        let legacy = r#"{"refresh_token":"r","minecraft_token":"m","expires_at":"2030-01-01T00:00:00Z"}"#;
+        let credentials: Credentials = serde_json::from_str(legacy).expect("credentials");
+        assert_eq!(credentials.flow, AuthFlow::Entra);
+        let xbox: Credentials = serde_json::from_str(
+            r#"{"refresh_token":"r","minecraft_token":"m","expires_at":"2030-01-01T00:00:00Z","flow":"xbox_live"}"#,
+        )
+        .expect("credentials");
+        assert_eq!(xbox.flow, AuthFlow::XboxLive);
+        let payload = serde_json::to_string(&xbox).expect("json");
+        assert!(payload.contains("\"flow\":\"xbox_live\""));
+    }
+
+    #[test]
     fn splits_secret_into_bounded_chunks() {
         let secret = "a".repeat(2500);
         let chunks = split_secret(&secret);
@@ -878,6 +1159,7 @@ mod tests {
             refresh_token: "r".repeat(1500),
             minecraft_token: "m".repeat(1800),
             expires_at: Utc::now() + Duration::hours(1),
+            flow: AuthFlow::Entra,
         };
         save_credentials(account_id, &credentials).expect("écriture du coffre");
         let restored = read_credentials(account_id).expect("lecture du coffre");

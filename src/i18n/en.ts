@@ -378,6 +378,13 @@ export const en: Record<MessageKey, string> = {
   "accounts.openMicrosoftPage": "Open the Microsoft page",
   "accounts.connecting": "Signing in…",
   "accounts.continueMicrosoft": "Continue with Microsoft",
+  "accounts.xboxDescription": "A Microsoft window opens inside XalLauncher: sign in with the account that owns Minecraft. If the account has no Xbox profile yet, Microsoft offers to create one right away.",
+  "accounts.xboxParagraph": "The same path as the official Minecraft Launcher: the Microsoft window also handles creating the Xbox profile (gamertag) when the account does not have one yet.",
+  "accounts.xboxNote": "Sign-in happens only on Microsoft’s official pages, in a window dedicated to XalLauncher. The launcher never asks for your password.",
+  "accounts.useDeviceCode": "Use the device code",
+  "accounts.useXboxWindow": "Microsoft window (recommended)",
+  "accounts.openXboxWindow": "Open the Microsoft window",
+  "accounts.waitingMicrosoft": "Signing in inside the Microsoft window…",
 
   "form.editTitle": "Edit the instance",
   "form.newTitle": "New instance",

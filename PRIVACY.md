@@ -45,7 +45,7 @@ Le Logiciel contacte directement les services suivants, uniquement pour les fonc
 
 | Destinataire | Données | Finalité |
 |---|---|---|
-| Microsoft (`login.microsoftonline.com`) | Requêtes d’authentification ; la saisie du compte se fait **exclusivement sur les pages Microsoft** (le Logiciel ne voit jamais votre mot de passe) | Connexion |
+| Microsoft (`login.microsoftonline.com`, `login.live.com`) | Requêtes d’authentification ; la saisie du compte se fait **exclusivement sur les pages Microsoft**, dans le navigateur ou dans une fenêtre dédiée du Logiciel qui n’injecte aucun script (le Logiciel ne voit jamais votre mot de passe) | Connexion |
 | Xbox Live (`user.auth.xboxlive.com`, `xsts.auth.xboxlive.com`) | Jeton Microsoft | Authentification Xbox |
 | Minecraft Services (`api.minecraftservices.com`, `textures.minecraft.net`) | Jeton Minecraft, UUID, skin | Profil, possession du jeu, skin et capes |
 | Mojang (`launchermeta.mojang.com`, `piston-meta.mojang.com`, `libraries.minecraft.net`, `resources.download.minecraft.net`) | Version demandée | Manifestes et fichiers de jeu |

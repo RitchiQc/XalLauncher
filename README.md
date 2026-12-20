@@ -8,8 +8,10 @@ Launcher Minecraft Java Edition moderne pour **Windows 10/11 x64**, développé 
 
 ### Comptes et capes
 
-- Connexion Microsoft par **device code** (mode par défaut) ou par **navigateur** (Authorization Code + PKCE avec `prompt=select_account` pour choisir explicitement le compte), puis Xbox Live, XSTS et Minecraft Services.
-- Aucun email ni mot de passe n’est demandé par XalLauncher : la saisie se fait uniquement sur la page officielle Microsoft. Le mode navigateur écoute la redirection sur `http://localhost:<port>` et nécessite l’URI `http://localhost` dans l’application Entra.
+- Connexion Microsoft par **fenêtre Microsoft intégrée** (mode par défaut), par **device code** ou par **navigateur** (Authorization Code + PKCE avec `prompt=select_account` pour choisir explicitement le compte), puis Xbox Live, XSTS et Minecraft Services.
+- La fenêtre Microsoft intégrée reprend le parcours du **launcher officiel Minecraft** (flux Xbox Live `login.live.com`, scope `service::user.auth.xboxlive.com::MBI_SSL`, client public `00000000402b5328`, même principe que les clients comme Lunar) : lorsque le compte n’a pas encore de profil Xbox, Microsoft propose de créer le **gamertag** dans la même fenêtre, ce qui évite l’erreur XSTS `2148916233` avec un deuxième compte.
+- Aucun email ni mot de passe n’est demandé par XalLauncher : la saisie se fait uniquement sur les pages officielles Microsoft (fenêtre dédiée ou navigateur). Le mode navigateur écoute la redirection sur `http://localhost:<port>` et nécessite l’URI `http://localhost` dans l’application Entra.
+- Les comptes connectés via la fenêtre Microsoft renouvellent leur session sur `login.live.com/oauth20_token.srf` ; ceux des modes device code et navigateur conservent le renouvellement Entra (`login.microsoftonline.com/consumers`). Le flux utilisé est enregistré avec les jetons dans le Coffre Windows.
 - Ouverture du lien de code d’appareil en **navigation privée** (Edge, Chrome, Firefox, Brave, Vivaldi, Opera) pour éviter la réutilisation silencieuse d’un compte déjà connecté dans le navigateur.
 - Vérification de la possession de Minecraft: Java Edition.
 - Plusieurs comptes, changement de compte actif et renouvellement de session.
@@ -192,7 +194,7 @@ Les joueurs n’ont aucune configuration à effectuer : l’identifiant public d
 5. Pour utiliser cette inscription, définissez son **Application (client) ID** dans `XAL_MICROSOFT_CLIENT_ID` au moment du build (voir ci-dessous).
 6. Ajoutez ensuite un compte depuis `Comptes & capes`.
 
-Le mode navigateur ouvre directement la page Microsoft avec `prompt=select_account` : le sélecteur de comptes s’affiche toujours, y compris l’option « Utiliser un autre compte ». Il est proposé via le bouton **« Utiliser un autre compte Microsoft »** dans la fenêtre de connexion ; le code d’appareil reste le mode par défaut.
+Le mode navigateur ouvre directement la page Microsoft avec `prompt=select_account` : le sélecteur de comptes s’affiche toujours, y compris l’option « Utiliser un autre compte ». Il est proposé dans la fenêtre de connexion, aux côtés du code d’appareil ; la **fenêtre Microsoft intégrée** reste le mode par défaut.
 
 L’identifiant public de l’application XalLauncher est intégré par défaut : les joueurs n’ont pas besoin de créer leur propre application Entra ni de le configurer dans le launcher. Pour utiliser une autre inscription, définis `XAL_MICROSOFT_CLIENT_ID` à la compilation. Cet identifiant est **public** : ce n’est pas un secret et il ne faut jamais utiliser de secret client Microsoft dans une application desktop.
 
@@ -251,6 +253,15 @@ Le launcher envoie son activité au maximum de la cadence autorisée (≈5 mises
 La détection Discord de Minecraft est une règle interne de Discord susceptible d’évoluer : si la carte reste absente alors que Medal tourne, il faut décocher Medal dans `Discord → Jeux enregistrés` ou désactiver son Rich Presence. XalLauncher ne modifie jamais les réglages de Discord ni ceux des applications tierces.
 
 ## Dépannage de la connexion Microsoft
+
+### « Ce compte Microsoft n’a pas de profil Xbox » (code 2148916233)
+
+Cette erreur vient de Xbox (XSTS), pas de XalLauncher : le compte Microsoft choisi n’a jamais créé de profil Xbox (gamertag), ce qui est fréquent avec un deuxième compte. Le jeton Minecraft ne peut pas être obtenu sans ce profil, quel que soit le launcher.
+
+1. Utiliser la **fenêtre Microsoft intégrée** (mode par défaut) : le parcours Xbox Live du launcher officiel affiche l’étape de création du gamertag directement dans la fenêtre, puis la connexion aboutit.
+2. Ou créer le profil une fois pour toutes : ouvrir `https://www.xbox.com` (ou `https://start.ui.xboxlive.com/CreateAccount`, l’adresse que Microsoft renvoie dans l’erreur) en **navigation privée**, se connecter avec ce compte, choisir un gamertag, puis réessayer dans XalLauncher.
+
+Si le message suivant est « Ce compte Microsoft ne possède pas Minecraft: Java Edition », c’est que le compte n’a pas de licence Java Edition (le profil Xbox, lui, existe désormais).
 
 ### Le navigateur réutilise le mauvais compte (code d’appareil)
 
