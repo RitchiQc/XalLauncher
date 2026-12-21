@@ -10,6 +10,7 @@ mod discord_conflicts;
 mod download;
 mod error;
 mod gc_scan;
+mod graphics;
 mod hang;
 mod hardware;
 mod horizon;
@@ -118,6 +119,7 @@ pub fn run() {
             instances::open_instance_folder,
             instances::set_instance_icon,
             instances::instance_icon_path,
+            graphics::instance_graphics_decision,
             launch::launch_instance,
             launch::stop_game,
             launch::force_kill_game,

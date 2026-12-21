@@ -1322,6 +1322,7 @@ pub async fn install_horizon_modpack(
         icon_url: project.icon.clone(),
         icon_file: None,
         modules: Default::default(),
+        graphics_mode: Default::default(),
         created_at: chrono::Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,

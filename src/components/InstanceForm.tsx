@@ -5,7 +5,7 @@ import { api, errorMessage } from "@/lib/api";
 import { loaderLabels } from "@/lib/format";
 import { useLauncher } from "@/state/LauncherContext";
 import { defaultModules } from "@/types";
-import type { HardwareInfo, Instance, InstanceInput, Loader, LoaderVersion, MinecraftVersion } from "@/types";
+import type { GraphicsMode, HardwareInfo, Instance, InstanceInput, Loader, LoaderVersion, MinecraftVersion } from "@/types";
 import { Button, Modal, Toggle } from "./UI";
 
 const loaders: Loader[] = ["vanilla", "fabric", "forge", "neoforge", "quilt", "horizon"];
@@ -20,10 +20,12 @@ function inputFrom(instance?: Instance): InstanceInput {
     fullscreen: instance.fullscreen, closeOnLaunch: instance.closeOnLaunch, javaPath: instance.javaPath,
     javaMajor: instance.javaMajor, jvmArguments: instance.jvmArguments, serverAddress: instance.serverAddress,
     modules: instance.modules ?? defaultModules,
+    graphicsMode: instance.graphicsMode ?? "auto",
   } : {
     name: "", versionId: "", loader: "vanilla", color: colors[0], memoryMin: 512, memoryMax: 4096,
     resolutionWidth: 1280, resolutionHeight: 720, fullscreen: false, closeOnLaunch: false, jvmArguments: "",
     modules: defaultModules,
+    graphicsMode: "auto",
   };
 }
 
@@ -107,6 +109,11 @@ export function InstanceForm({ existing, onClose, onSaved }: { existing?: Instan
       <details className="advanced field-full"><summary>{t("form.advanced")}</summary><div className="form-grid">
         <label className="field"><span>{t("form.resolutionWidth")}</span><input type="number" min={640} value={input.resolutionWidth} onChange={(event) => patch("resolutionWidth", Number(event.target.value))} /></label>
         <label className="field"><span>{t("form.resolutionHeight")}</span><input type="number" min={360} value={input.resolutionHeight} onChange={(event) => patch("resolutionHeight", Number(event.target.value))} /></label>
+        <label className="field"><span>{t("form.graphicsMode")}</span><select aria-label={t("form.graphicsMode")} value={input.graphicsMode ?? "auto"} onChange={(event) => patch("graphicsMode", event.target.value as GraphicsMode)}>
+          <option value="auto">{t("form.graphicsModeAuto")}</option>
+          <option value="vulkan">{t("form.graphicsModeVulkan")}</option>
+          <option value="opengl">{t("form.graphicsModeOpengl")}</option>
+        </select><small>{t("form.graphicsModeHint")}</small></label>
         {!isHorizon ? <><label className="field"><span>{t("form.java")}</span><select aria-label={t("form.java")} value={input.javaMajor ?? ""} onChange={(event) => patch("javaMajor", event.target.value ? Number(event.target.value) : undefined)}>
           <option value="">{t("form.javaAuto")}</option>
           {javaVersions.map((major) => <option key={major} value={major}>{t("form.javaLts", { major })}</option>)}

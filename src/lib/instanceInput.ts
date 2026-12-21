@@ -19,6 +19,7 @@ export function inputFrom(instance: Instance, modules?: ModuleState, overrides: 
     jvmArguments: instance.jvmArguments,
     serverAddress: instance.serverAddress,
     modules: modules ?? instance.modules ?? defaultModules,
+    graphicsMode: instance.graphicsMode ?? "auto",
     ...overrides,
   };
 }

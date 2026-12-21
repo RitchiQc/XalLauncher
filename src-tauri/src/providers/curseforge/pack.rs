@@ -262,6 +262,7 @@ pub async fn import_archive(
         icon_url: None,
         icon_file: None,
         modules: Default::default(),
+        graphics_mode: Default::default(),
         created_at: Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,

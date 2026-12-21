@@ -493,6 +493,7 @@ mod tests {
                 icon_url: None,
                 icon_file: None,
                 modules: ModuleState::default(),
+                graphics_mode: Default::default(),
                 created_at: chrono::Utc::now(),
                 last_played_at: None,
                 total_play_seconds: 0,

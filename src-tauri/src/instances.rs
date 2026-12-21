@@ -114,6 +114,7 @@ pub fn create_instance(
         icon_url: None,
         icon_file: None,
         modules: input.modules,
+        graphics_mode: input.graphics_mode,
         created_at: Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,
@@ -167,6 +168,7 @@ pub fn update_instance(
         icon_url,
         icon_file,
         modules: input.modules,
+        graphics_mode: input.graphics_mode,
         created_at,
         last_played_at,
         total_play_seconds,
@@ -370,6 +372,7 @@ mod tests {
             jvm_arguments: String::new(),
             server_address: None,
             modules: Default::default(),
+            graphics_mode: Default::default(),
         }
     }
 

@@ -85,11 +85,24 @@ pub struct Instance {
     pub icon_file: Option<String>,
     #[serde(default)]
     pub modules: ModuleState,
+    /// Moteur graphique demandé pour cette instance (`auto` par défaut).
+    #[serde(default)]
+    pub graphics_mode: GraphicsMode,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub last_played_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub total_play_seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsMode {
+    /// Choisit Vulkan ou OpenGL selon la version de Minecraft et les mods installés.
+    #[default]
+    Auto,
+    Vulkan,
+    OpenGl,
 }
 
 /// Jeu en cours d’exécution, persisté pour survivre à un redémarrage du launcher.
@@ -134,6 +147,8 @@ pub struct InstanceInput {
     pub server_address: Option<String>,
     #[serde(default)]
     pub modules: ModuleState,
+    #[serde(default)]
+    pub graphics_mode: GraphicsMode,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

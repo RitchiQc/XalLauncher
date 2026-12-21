@@ -6,6 +6,7 @@ import { BackupPanel } from "@/components/BackupPanel";
 import { ContentPanel } from "@/components/ContentPanel";
 import { ExportInstanceDialog } from "@/components/ExportInstanceDialog";
 import { GcAdviceCard } from "@/components/GcAdvisor";
+import { GraphicsSummary } from "@/components/GraphicsSummary";
 import { InstanceArtwork } from "@/components/InstanceArtwork";
 import { InstanceForm } from "@/components/InstanceForm";
 import { LogPanel } from "@/components/LogPanel";
@@ -16,8 +17,9 @@ import { useI18n, type MessageKey } from "@/i18n";
 import { api } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
 import { formatDuration } from "@/lib/format";
+import { graphicsBackendLabel, graphicsModeLabel } from "@/lib/graphics";
 import { useLauncher } from "@/state/LauncherContext";
-import type { Instance } from "@/types";
+import type { GraphicsDecision, Instance } from "@/types";
 
 const tabs: { id: string; label: MessageKey; icon: typeof Box }[] = [
   { id: "overview", label: "details.tabOverview", icon: Box },
@@ -55,6 +57,13 @@ export function InstanceDetailsPage() {
     if (current?.loader === "horizon" && tab === "modules") setTab("overview");
     if (current && current.loader !== "horizon" && tab === "native-mod") setTab("overview");
   }, [id, instances, tab]);
+  const [graphics, setGraphics] = useState<GraphicsDecision>();
+  useEffect(() => {
+    let active = true;
+    if (!id) return;
+    void api.graphicsDecision(id).then((value) => { if (active) setGraphics(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [id, instances]);
   const instance = instances.find((item) => item.id === id);
   if (!instance) return <div className="page"><h1>{t("details.notFound")}</h1><Button onClick={() => navigate("/instances")}>{t("details.backToList")}</Button></div>;
   const isRunning = running.has(instance.id);
@@ -96,7 +105,7 @@ export function InstanceDetailsPage() {
     {progress?.operation === "launch" ? <ProgressBar label={progress.label} value={progress.total ? progress.current / progress.total * 100 : 0} /> : null}
     <GcAdviceCard instance={instance} scan={gcScans[instance.id]} />
     <nav className="detail-tabs" aria-label={t("details.tabsAria")}>{visibleTabs.map((item) => <button key={item.id} className={tab === item.id ? "active" : ""} onClick={() => setTab(item.id)}><item.icon size={16} />{t(item.label)}</button>)}</nav>
-    {tab === "overview" ? <div className="overview-grid"><section className="panel"><span className="eyebrow">{t("details.configEyebrow")}</span><h2>{t("details.configTitle")}</h2><dl className="instance-specs"><div><dt>{t("details.minecraft")}</dt><dd>{instance.versionId}</dd></div><div><dt>{horizon ? t("details.engine") : t("details.modloader")}</dt><dd>{horizon ? `Horizon${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}` : `${instance.loader}${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}`}</dd></div>{horizon ? <div><dt>{t("details.preparation")}</dt><dd>JDK 25 Temurin · 26.3</dd></div> : <><div><dt>{t("details.memory")}</dt><dd>{instance.memoryMin} Mo — {instance.memoryMax} Mo</dd></div><div><dt>{t("details.java")}</dt><dd>{instance.javaMajor ? `Java ${instance.javaMajor}` : t("details.auto")}</dd></div></>}<div><dt>{t("details.resolution")}</dt><dd>{instance.fullscreen ? t("details.fullscreen") : `${instance.resolutionWidth} × ${instance.resolutionHeight}`}</dd></div><div><dt>{t("details.playtime")}</dt><dd>{formatDuration(instance.totalPlaySeconds)}</dd></div><div><dt>{t("details.favoriteServer")}</dt><dd>{instance.serverAddress ?? t("details.none")}</dd></div></dl></section><aside className="panel"><Settings2 /><h3>{t("details.isolatedTitle")}</h3><p>{horizon ? t("details.isolatedHorizon") : t("details.isolated")}</p>{horizon ? <p className="muted">{t("details.nativeBundles")}</p> : null}<Button variant="secondary" onClick={() => setTab("backups")}>{t("details.protectWorlds")}</Button></aside></div> : null}
+    {tab === "overview" ? <div className="overview-grid"><section className="panel"><span className="eyebrow">{t("details.configEyebrow")}</span><h2>{t("details.configTitle")}</h2><dl className="instance-specs"><div><dt>{t("details.minecraft")}</dt><dd>{instance.versionId}</dd></div><div><dt>{horizon ? t("details.engine") : t("details.modloader")}</dt><dd>{horizon ? `Horizon${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}` : `${instance.loader}${instance.loaderVersion ? ` · ${instance.loaderVersion}` : ""}`}</dd></div>{horizon ? <div><dt>{t("details.preparation")}</dt><dd>JDK 25 Temurin · 26.3</dd></div> : <><div><dt>{t("details.memory")}</dt><dd>{instance.memoryMin} Mo — {instance.memoryMax} Mo</dd></div><div><dt>{t("details.java")}</dt><dd>{instance.javaMajor ? `Java ${instance.javaMajor}` : t("details.auto")}</dd></div></>}<div><dt>{t("details.resolution")}</dt><dd>{instance.fullscreen ? t("details.fullscreen") : `${instance.resolutionWidth} × ${instance.resolutionHeight}`}</dd></div><div><dt>{t("details.playtime")}</dt><dd>{formatDuration(instance.totalPlaySeconds)}</dd></div><div><dt>{t("details.favoriteServer")}</dt><dd>{instance.serverAddress ?? t("details.none")}</dd></div>{!horizon ? <div><dt>{t("details.graphics")}</dt><dd>{graphics ? `${graphicsBackendLabel(graphics)} · ${graphicsModeLabel(graphics.mode)}` : t("details.auto")}</dd></div> : null}</dl>{!horizon ? <GraphicsSummary decision={graphics} /> : null}</section><aside className="panel"><Settings2 /><h3>{t("details.isolatedTitle")}</h3><p>{horizon ? t("details.isolatedHorizon") : t("details.isolated")}</p>{horizon ? <p className="muted">{t("details.nativeBundles")}</p> : null}<Button variant="secondary" onClick={() => setTab("backups")}>{t("details.protectWorlds")}</Button></aside></div> : null}
     {["mod", "native-mod", "resourcepack", "shader", "world", "screenshot"].includes(tab) ? <ContentPanel instance={instance} kind={tab as "mod" | "native-mod" | "resourcepack" | "shader" | "world" | "screenshot"} /> : null}
     {tab === "modules" && !horizon ? <ModulesPanel instance={instance} onSaved={() => void refreshInstances()} /> : null}
     {tab === "backups" ? <BackupPanel instanceId={instance.id} /> : null}

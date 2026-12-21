@@ -7,6 +7,27 @@ export type ContentProvider = "modrinth" | "horizon" | "curseforge";
 
 export type GcPreset = "g1" | "zgc" | "zgc_generational" | "shenandoah" | "shenandoah_generational";
 
+export type GraphicsMode = "auto" | "vulkan" | "opengl";
+export type GraphicsBackend = "vulkan" | "opengl";
+export type GraphicsModClass = "vulkanReady" | "needsPatch" | "glOnly";
+
+export interface DetectedGraphicsMod {
+  id: string;
+  name: string;
+  version: string;
+  class: GraphicsModClass;
+}
+
+export interface GraphicsDecision {
+  mode: GraphicsMode;
+  backend: GraphicsBackend;
+  optionsValue?: string | null;
+  supportsVulkan: boolean;
+  reasons: string[];
+  warnings: string[];
+  detected: DetectedGraphicsMod[];
+}
+
 export interface ModuleState {
   performance: boolean;
   performanceJvm: boolean;
@@ -180,6 +201,7 @@ export interface Instance {
   iconUrl?: string;
   iconFile?: string;
   modules?: ModuleState;
+  graphicsMode?: GraphicsMode;
   createdAt: string;
   lastPlayedAt?: string;
   totalPlaySeconds: number;
@@ -202,6 +224,7 @@ export interface InstanceInput {
   jvmArguments: string;
   serverAddress?: string;
   modules?: ModuleState;
+  graphicsMode?: GraphicsMode;
 }
 
 export interface Cape {
