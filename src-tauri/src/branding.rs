@@ -10,7 +10,7 @@ use zip::write::SimpleFileOptions;
 const PACK_FILE: &str = "XalLauncher-Branding.zip";
 const PACK_ENTRY: &str = "file/XalLauncher-Branding.zip";
 const MARKER: &str = ".xal-branding-version";
-const PACK_REVISION: &str = "3";
+const PACK_REVISION: &str = "4";
 
 const SPLASHES: &str = "XalLauncher, par Xaltar Studio !\nPret pour l'aventure ?\nDes nebuleuses plein les yeux !\nCape officielle, style garanti\nUn launcher, mille mondes\nLa performance, sans compromis\nXaltar Studio veille sur vous\nEspace infini, possibilites infinies\nJouez plus vite, jouez plus loin\nVotre monde, votre launcher\n";
 
@@ -71,11 +71,20 @@ fn write_pack(path: &Path, version_id: &str, launcher_version: &str) -> Result<(
     // Les panoramas sont des PNG déjà compressés : Stored évite un deflate inutile.
     let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
-    let meta = format!(
-        r#"{{"pack":{{"pack_format":{},"description":"XalLauncher Branding {}","supported_formats":{{"min_inclusive":1,"max_inclusive":999}}}}}}"#,
-        pack_format(version_id),
-        launcher_version
-    );
+    let format = pack_format(version_id);
+    // Minecraft 1.21.9+ (format 64 et plus) remplace `supported_formats` par
+    // `min_format`/`max_format` : sans ces champs le pack est rejeté.
+    let meta = if format >= 64 {
+        format!(
+            r#"{{"pack":{{"description":"XalLauncher Branding {}","pack_format":{format},"min_format":{format},"max_format":{format}}}}}"#,
+            launcher_version
+        )
+    } else {
+        format!(
+            r#"{{"pack":{{"pack_format":{format},"description":"XalLauncher Branding {}","supported_formats":{{"min_inclusive":1,"max_inclusive":999}}}}}}"#,
+            launcher_version
+        )
+    };
     zip.start_file("pack.mcmeta", stored)?;
     zip.write_all(meta.as_bytes())?;
     zip.start_file("pack.png", stored)?;
@@ -132,7 +141,9 @@ fn pack_format(version_id: &str) -> u32 {
         (21, 4) => 46,
         (21, 5) => 55,
         (21, 6) => 63,
-        _ => 64,
+        (21, 7..=8) => 64,
+        (21, 9..=10) => 69,
+        _ => 75,
     }
 }
 
@@ -156,7 +167,36 @@ mod tests {
         assert_eq!(pack_format("1.20.1"), 15);
         assert_eq!(pack_format("1.21.1"), 34);
         assert_eq!(pack_format("1.21.5"), 55);
+        assert_eq!(pack_format("1.21.8"), 64);
+        assert_eq!(pack_format("1.21.9"), 69);
+        assert_eq!(pack_format("1.21.11"), 75);
         assert_eq!(pack_format("1.8.9"), 4);
+    }
+
+    #[test]
+    fn modern_pack_declares_min_and_max_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pack.zip");
+        write_pack(&path, "1.21.11", "1.3.0").unwrap();
+        let archive = std::fs::File::open(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(archive).unwrap();
+        let mut meta = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("pack.mcmeta").unwrap(), &mut meta).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&meta).unwrap();
+        assert_eq!(value["pack"]["min_format"], 75);
+        assert_eq!(value["pack"]["max_format"], 75);
+        assert!(value["pack"].get("supported_formats").is_none());
+
+        let legacy = directory.path().join("legacy.zip");
+        write_pack(&legacy, "1.21.5", "1.3.0").unwrap();
+        let archive = std::fs::File::open(&legacy).unwrap();
+        let mut zip = zip::ZipArchive::new(archive).unwrap();
+        let mut meta = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("pack.mcmeta").unwrap(), &mut meta).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&meta).unwrap();
+        assert_eq!(value["pack"]["pack_format"], 55);
+        assert!(value["pack"].get("min_format").is_none());
+        assert!(value["pack"].get("supported_formats").is_some());
     }
 
     #[test]

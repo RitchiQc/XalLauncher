@@ -8,12 +8,15 @@ import { inputFrom } from "@/lib/instanceInput";
 import { gcPresetInfo, javaUpgradeWarning } from "@/lib/java";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
 import { defaultModules } from "@/types";
-import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameHang, GameLog, GcPreset, GcResolution, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
+import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameHang, GameLog, GcPreset, GcResolution, GcScanReport, Instance, ModuleState, PerformanceResolution, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
   downloadConcurrency: 8, discordEnabled: true, discordShowServer: false, discordHoldSession: true, discordIdlePresence: false, discordDetectGame: true, autoUpdate: true, showHorizonOfficialServer: false,
 };
+
+// Le client a dépassé le chargement des ressources : une sortie code 0 est alors normale.
+const STARTUP_MARKERS = [/Sound engine started/i, /Stopping!/, /Horizon:/];
 
 type Toast = { id: number; message: string; kind: "success" | "error" | "info" };
 type LauncherContextValue = {
@@ -34,6 +37,7 @@ type LauncherContextValue = {
   crashReports: Record<string, CrashReport>;
   gcScans: Record<string, GcScanReport>;
   gcResolutions: Record<string, GcResolution>;
+  performanceResolutions: Record<string, PerformanceResolution>;
   availableUpdate?: UpdateInfo;
   updatePrompt: boolean;
   updatePhase: "idle" | "downloading" | "installing";
@@ -78,6 +82,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [crashReports, setCrashReports] = useState<Record<string, CrashReport>>({});
   const [gcScans, setGcScans] = useState<Record<string, GcScanReport>>({});
   const [gcResolutions, setGcResolutions] = useState<Record<string, GcResolution>>({});
+  const [performanceResolutions, setPerformanceResolutions] = useState<Record<string, PerformanceResolution>>({});
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
   const [updatePrompt, setUpdatePrompt] = useState(false);
   const [updatePhase, setUpdatePhase] = useState<"idle" | "downloading" | "installing">("idle");
@@ -87,6 +92,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const updateRef = useRef<Awaited<ReturnType<typeof findUpdate>> | null>(null);
   const instancesRef = useRef<Instance[]>([]);
   const stoppingRef = useRef(new Set<string>());
+  const reachedGameRef = useRef(new Map<string, boolean>());
 
   const dismissToast = useCallback((id: number) => setToasts((items) => items.filter((item) => item.id !== id)), []);
   const notify = useCallback((message: string, kind: Toast["kind"] = "info") => {
@@ -205,20 +211,32 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
         }
       }),
       listen<DeviceCodeEvent>("auth-device-code", (event) => setDeviceCode(event.payload)),
-      listen<GameLog>("game-log", (event) => setLogs((items) => [...items.slice(-1499), event.payload])),
+      listen<GameLog>("game-log", (event) => {
+        setLogs((items) => [...items.slice(-1499), event.payload]);
+        if (STARTUP_MARKERS.some((pattern) => pattern.test(event.payload.line))) {
+          reachedGameRef.current.set(event.payload.instanceId, true);
+        }
+      }),
       listen<GcScanReport>("gc-scan", (event) => setGcScans((items) => ({ ...items, [event.payload.instanceId]: event.payload }))),
       listen<GameHang>("game-hang", (event) => {
         const dump = event.payload.dump || "—";
         notify(t("hang.toast", { dump }), "error");
       }),
       listen<{ instanceId: string; code?: number | null }>("game-exit", (event) => {
-        setRunning((items) => { const next = new Set(items); next.delete(event.payload.instanceId); return next; });
+        const { instanceId, code } = event.payload;
+        setRunning((items) => { const next = new Set(items); next.delete(instanceId); return next; });
         void refreshInstances();
-        const stoppedByUser = stoppingRef.current.delete(event.payload.instanceId);
-        const target = instancesRef.current.find((instance) => instance.id === event.payload.instanceId);
-        if (!stoppedByUser && typeof event.payload.code === "number" && event.payload.code !== 0 && target?.modules?.crashDiagnosis !== false) {
-          void diagnoseCrash(event.payload.instanceId).then(() => {
-            notify(t("crash.toast"), "error");
+        const stoppedByUser = stoppingRef.current.delete(instanceId);
+        const reachedGame = reachedGameRef.current.get(instanceId) === true;
+        reachedGameRef.current.delete(instanceId);
+        const target = instancesRef.current.find((instance) => instance.id === instanceId);
+        const crashed = typeof code === "number" && code !== 0;
+        // Code 0 sans écran-titre atteint : le thread de rendu a été coupé pendant le
+        // démarrage (mod, mixin, moteur graphique) — même traitement qu’un crash.
+        const abortedStartup = typeof code === "number" && !crashed && !reachedGame;
+        if (!stoppedByUser && target?.modules?.crashDiagnosis !== false && (crashed || abortedStartup)) {
+          void diagnoseCrash(instanceId).then(() => {
+            notify(t(crashed ? "crash.toast" : "startup.toast"), "error");
           });
         }
       }),
@@ -275,6 +293,27 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   }, [instances]);
 
   useEffect(() => {
+    if (!instances.length) {
+      setPerformanceResolutions({});
+      return;
+    }
+    let active = true;
+    Promise.all(
+      instances.map((instance) =>
+        api.performanceResolution(instance.id)
+          .catch(() => null)
+          .then((resolution) => ({ id: instance.id, resolution })),
+      ),
+    ).then((entries) => {
+      if (!active) return;
+      const merged: Record<string, PerformanceResolution> = {};
+      for (const entry of entries) if (entry.resolution) merged[entry.id] = entry.resolution;
+      setPerformanceResolutions(merged);
+    });
+    return () => { active = false; };
+  }, [instances]);
+
+  useEffect(() => {
     if (!ready || !settings.autoUpdate || updateChecked.current) return;
     updateChecked.current = true;
     void checkUpdates();
@@ -323,6 +362,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
       }
       await api.launch(instanceId, activeAccountId, serverAddress);
       setRunning((items) => new Set(items).add(instanceId));
+      reachedGameRef.current.delete(instanceId);
       return true;
     } catch (error) { notify(errorMessage(error), "error"); return false; }
   }, [activeAccountId, instances, notify]);
@@ -343,12 +383,12 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     ready, settings, accounts, instances, servers,
     activeAccount: accounts.find((account) => account.id === activeAccountId),
     activeInstance: instances.find((instance) => instance.id === activeInstanceId),
-    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, diagnoseCrash, applyGcPreset,
+    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, performanceResolutions, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, setSettings, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame,
     perform, notify, dismissToast, clearDeviceCode: () => setDeviceCode(undefined),
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus,
     checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate,
-  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, diagnoseCrash, applyGcPreset,
+  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, performanceResolutions, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast,
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus, checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate]);
 

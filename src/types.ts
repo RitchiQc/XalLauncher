@@ -38,6 +38,7 @@ export interface GraphicsDecision {
 
 export interface ModuleState {
   performance: boolean;
+  performanceAuto: boolean;
   performanceJvm: boolean;
   performancePriority: boolean;
   performanceEcoqos: boolean;
@@ -50,7 +51,8 @@ export interface ModuleState {
 }
 
 export const defaultModules: ModuleState = {
-  performance: false,
+  performance: true,
+  performanceAuto: true,
   performanceJvm: false,
   performancePriority: false,
   performanceEcoqos: false,
@@ -61,6 +63,25 @@ export const defaultModules: ModuleState = {
   branding: true,
   crashDiagnosis: true,
 };
+
+/** Réglages Performance réellement appliqués au lancement (résolus côté Rust). */
+export interface PerformanceResolution {
+  enabled: boolean;
+  auto: boolean;
+  javaMajor: number;
+  logicalCores: number;
+  hybrid: boolean;
+  jvm: boolean;
+  priority: boolean;
+  ecoqos: boolean;
+  affinity: boolean;
+  affinityCores?: number | null;
+  gc: GcPreset;
+  gcKey: GcPreset;
+  gcScan: boolean;
+  shenandoah: boolean;
+  reasons: string[];
+}
 
 export interface GcScanSummary {
   preset: GcPreset;

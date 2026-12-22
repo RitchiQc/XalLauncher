@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { translateError } from "@/i18n/translate";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcResolution, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport, PerfBundleCatalog, PerfBundleInfo, PerfBundleReport, PerfBundleConvertReport } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcResolution, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport, PerfBundleCatalog, PerfBundleInfo, PerfBundleReport, PerfBundleConvertReport, PerformanceResolution } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -33,6 +33,7 @@ export const api = {
   instanceIconPath: (id: string) => invoke<string | null>("instance_icon_path", { id }),
   graphicsDecision: (id: string) => invoke<GraphicsDecision>("instance_graphics_decision", { id }),
   gcResolution: (id: string) => invoke<GcResolution>("gc_resolution", { id }),
+  performanceResolution: (id: string) => invoke<PerformanceResolution>("performance_resolution", { id }),
   perfBundleCatalog: () => invoke<PerfBundleCatalog>("perf_bundle_catalog"),
   perfBundleInfo: (id: string) => invoke<PerfBundleInfo>("perf_bundle_info", { id }),
   setPerfSelection: (id: string, optional: string[], experimental: boolean) => invoke<void>("set_perf_selection", { id, optional, experimental }),

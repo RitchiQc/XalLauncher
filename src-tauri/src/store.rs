@@ -50,6 +50,32 @@ impl Store {
         }
     }
 
+    /// Migration douce : le module Performance passe en mode automatique par défaut
+    /// (détection matérielle), une seule fois pour ne pas réactiver un module coupé exprès.
+    pub fn migrate_performance_auto(&self) {
+        let marker = self.root.join(".performance-auto-v1");
+        if marker.exists() {
+            return;
+        }
+        if let Ok(mut instances) = self.instances() {
+            let mut changed = false;
+            for instance in &mut instances {
+                if !instance.modules.performance || !instance.modules.performance_auto {
+                    instance.modules.performance = true;
+                    instance.modules.performance_auto = true;
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Err(error) = self.save_instances(&instances) {
+                    tracing::warn!("Migration Performance automatique ignorée : {error}");
+                    return;
+                }
+            }
+        }
+        let _ = fs::write(&marker, "1");
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -248,5 +274,28 @@ mod tests {
         assert_eq!(migrated.modules.performance_gc, "auto");
         let explicit = instances.iter().find(|item| item.id == "j").unwrap();
         assert_eq!(explicit.modules.performance_gc, "zgc");
+    }
+
+    #[test]
+    fn migrates_performance_to_auto_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: directory.path().to_path_buf(),
+        };
+        let raw = r##"[{"id":"i","name":"n","versionId":"1.21.11","loader":"fabric","color":"#ffffff","memoryMin":512,"memoryMax":4096,"resolutionWidth":1280,"resolutionHeight":720,"fullscreen":false,"closeOnLaunch":false,"createdAt":"2026-01-01T00:00:00Z","modules":{"performance":false,"performanceAuto":false,"performanceJvm":false}}]"##;
+        std::fs::write(directory.path().join("instances.json"), raw).unwrap();
+        store.migrate_performance_auto();
+        let instances = store.instances().unwrap();
+        let migrated = instances.iter().find(|item| item.id == "i").unwrap();
+        assert!(migrated.modules.performance);
+        assert!(migrated.modules.performance_auto);
+
+        // L'utilisateur coupe ensuite le module : la migration ne doit pas se rejouer.
+        let mut instances = instances;
+        instances[0].modules.performance = false;
+        store.save_instances(&instances).unwrap();
+        store.migrate_performance_auto();
+        let again = store.instances().unwrap();
+        assert!(!again[0].modules.performance);
     }
 }

@@ -37,7 +37,7 @@ function GcAdvice({ instance, scan, resolution, variant }: { instance: Instance;
     {advice.gain ? <p className="gc-advice-gain">{t("gc.gain", { preset: recommended.label, pause: formatMilliseconds(advice.gain.pauseMaxMs), currentPause: formatMilliseconds(advice.pauseMaxMs) })}</p> : null}
     <ul className="gc-advice-reasons">{advice.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
     <p className="gc-advice-note">{target ? t("gc.noteJava", { java: target }) : t("gc.note")}</p>
-    {!modules?.performance || !modules?.performanceJvm ? <p className="gc-advice-note">{t("gc.notePerformance")}</p> : null}
+    {!modules?.performance || (!modules?.performanceAuto && !modules?.performanceJvm) ? <p className="gc-advice-note">{t("gc.notePerformance")}</p> : null}
     <footer>
       <Button onClick={() => void applyGcPreset(instance.id, advice.recommended, target ? { javaMajor: target } : undefined)}>{target ? t("gc.applyJava", { java: target, preset: recommended.label }) : t("gc.apply", { preset: recommended.label })}</Button>
       <Button variant="secondary" onClick={() => navigate(`/instances/${instance.id}?tab=modules`)}><Activity size={16} />{t("gc.compare")}</Button>

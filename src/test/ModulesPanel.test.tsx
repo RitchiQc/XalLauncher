@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   readGcScan: vi.fn(),
   perform: vi.fn(),
   gcResolutions: {} as Record<string, unknown>,
+  performanceResolutions: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -16,7 +17,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 vi.mock("@/state/LauncherContext", () => ({
-  useLauncher: () => ({ perform: mocks.perform, gcScans: {}, gcResolutions: mocks.gcResolutions }),
+  useLauncher: () => ({ perform: mocks.perform, gcScans: {}, gcResolutions: mocks.gcResolutions, performanceResolutions: mocks.performanceResolutions }),
 }));
 
 function makeInstance(overrides: Partial<Instance> = {}): Instance {
@@ -25,7 +26,7 @@ function makeInstance(overrides: Partial<Instance> = {}): Instance {
     memoryMin: 512, memoryMax: 4096, resolutionWidth: 1280, resolutionHeight: 720,
     fullscreen: false, closeOnLaunch: false, jvmArguments: "", javaMajor: 21,
     createdAt: "2026-01-01T00:00:00Z", totalPlaySeconds: 0,
-    modules: { ...defaultModules, performance: true, performanceJvm: true },
+    modules: { ...defaultModules, performance: true, performanceAuto: false, performanceJvm: true },
     ...overrides,
   };
 }
@@ -43,6 +44,7 @@ describe("ModulesPanel", () => {
     vi.clearAllMocks();
     mocks.readGcScan.mockResolvedValue(null);
     mocks.gcResolutions = {};
+    mocks.performanceResolutions = {};
     mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
     mocks.updateInstance.mockResolvedValue(makeInstance());
   });
@@ -117,7 +119,7 @@ describe("ModulesPanel", () => {
     });
     const { onSaved } = renderPanel(makeInstance({
       javaMajor: 21,
-      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+      modules: { ...defaultModules, performance: true, performanceAuto: false, performanceJvm: true, performanceGc: "zgc_generational" },
     }));
 
     expect(await screen.findByText("Comparaison des sessions")).toBeInTheDocument();
@@ -145,7 +147,7 @@ describe("ModulesPanel", () => {
     });
     renderPanel(makeInstance({
       javaMajor: 21,
-      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc" },
+      modules: { ...defaultModules, performance: true, performanceAuto: false, performanceJvm: true, performanceGc: "zgc" },
     }));
 
     expect(await screen.findByText(/Recommandé/)).toBeInTheDocument();
@@ -162,7 +164,7 @@ describe("ModulesPanel", () => {
     });
     renderPanel(makeInstance({
       javaMajor: 21,
-      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+      modules: { ...defaultModules, performance: true, performanceAuto: false, performanceJvm: true, performanceGc: "zgc_generational" },
     }));
 
     expect(await screen.findByText(/Aucune pause GC mesurée/)).toBeInTheDocument();
@@ -178,11 +180,55 @@ describe("ModulesPanel", () => {
     });
     renderPanel(makeInstance({
       javaMajor: 25,
-      modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "zgc_generational" },
+      modules: { ...defaultModules, performance: true, performanceAuto: false, performanceJvm: true, performanceGc: "zgc_generational" },
     }));
 
     expect(await screen.findByText("8 µs moy. · 61 µs max")).toBeInTheDocument();
     expect(screen.getByText("0.001 %")).toBeInTheDocument();
     expect(screen.getByText("6566 / 10240 Mo")).toBeInTheDocument();
+  });
+
+  it("affiche les réglages détectés automatiquement par défaut", async () => {
+    mocks.performanceResolutions = {
+      "instance-1": {
+        enabled: true, auto: true, javaMajor: 21, logicalCores: 24, hybrid: true,
+        jvm: true, priority: true, ecoqos: true, affinity: true, affinityCores: 8,
+        gc: "zgc_generational", gcKey: "auto", gcScan: true, shenandoah: true,
+        reasons: ["Java 21, 16 cœurs, heap 8192 Mo, RAM 32768 Mo : ZGC générationnel"],
+      },
+    };
+    renderPanel(makeInstance({ modules: { ...defaultModules } }));
+
+    expect(await screen.findByText("Réglages détectés automatiquement")).toBeInTheDocument();
+    expect(screen.getByText(/ZGC générationnel · automatique/)).toBeInTheDocument();
+    expect(screen.getByText(/activée · 8 P-cores \/ 24 threads/)).toBeInTheDocument();
+    expect(screen.getByText("CPU hybride")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /^Automatique / })).toBeNull();
+  });
+
+  it("passe en mode manuel avec les valeurs détectées puis revient en automatique", async () => {
+    mocks.performanceResolutions = {
+      "instance-1": {
+        enabled: true, auto: true, javaMajor: 21, logicalCores: 16, hybrid: false,
+        jvm: true, priority: true, ecoqos: true, affinity: false, affinityCores: null,
+        gc: "g1", gcKey: "auto", gcScan: true, shenandoah: true, reasons: [],
+      },
+    };
+    const { onSaved } = renderPanel(makeInstance({ modules: { ...defaultModules } }));
+    fireEvent.click(await screen.findByRole("button", { name: "Personnaliser" }));
+
+    await waitFor(() => expect(mocks.updateInstance).toHaveBeenCalled());
+    const manual = mocks.updateInstance.mock.calls[0][1].modules;
+    expect(manual.performanceAuto).toBe(false);
+    expect(manual.performanceJvm).toBe(true);
+    expect(manual.performancePriority).toBe(true);
+    expect(manual.performanceAffinity).toBe(false);
+    expect(onSaved).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Revenir en automatique" }));
+    await waitFor(() => expect(mocks.updateInstance).toHaveBeenCalledTimes(2));
+    const restored = mocks.updateInstance.mock.calls[1][1].modules;
+    expect(restored.performanceAuto).toBe(true);
+    expect(restored.performanceGc).toBe("auto");
   });
 });

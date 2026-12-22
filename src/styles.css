@@ -95,6 +95,15 @@
 .game-running .panel,.game-running .sidebar,.game-running .topbar{backdrop-filter:none}
 
 .module-options.off{opacity:.45;pointer-events:none}
+.module-auto{border-top:1px solid var(--border);padding-top:12px;display:flex;flex-direction:column;gap:9px}
+.module-auto header{display:flex;align-items:center;gap:8px;font-size:11px}
+.module-auto header svg{color:var(--accent)}
+.module-auto header small{color:var(--muted);font-size:9px;margin-left:auto;text-transform:uppercase;letter-spacing:.4px}
+.module-auto-list{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.module-auto-list li{background:var(--bg-soft);border-radius:8px;padding:7px 9px;display:flex;flex-direction:column;gap:2px}
+.module-auto-list span{font-size:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.module-auto-list strong{font-size:10px;font-weight:600}
+@media(max-width:900px){.module-auto-list{grid-template-columns:1fr}}
 .section-toolbar>div:last-child{display:flex;align-items:center;gap:8px}
 .crash-report{margin:14px 0;padding:16px;border-left:3px solid var(--accent)}
 .crash-report.error,.crash-report.fatal{border-left-color:#ef4444}

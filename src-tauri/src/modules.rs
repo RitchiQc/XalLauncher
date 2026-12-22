@@ -1,5 +1,4 @@
 use crate::error::{AppError, Result};
-use crate::models::ModuleState;
 
 const LARGE_HEAP_MB: u32 = 12_288;
 
@@ -200,6 +199,10 @@ const ZGC_MIN_HEAP_MB: u32 = 8_192;
 const ZGC_RAM_PER_HEAP: u64 = 3;
 const ZGC_MIN_CORES: usize = 12;
 const COMPACT_HEADERS_MIN_JAVA: u64 = 24;
+const SHENANDOAH_MIN_JAVA: u64 = 15;
+const SHENANDOAH_GENERATIONAL_MIN_JAVA: u64 = 25;
+const SHENANDOAH_MIN_CORES: usize = 5;
+const SHENANDOAH_RAM_MARGIN_MB: u64 = 2_048;
 
 /// Contexte matériel de la sélection automatique du GC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,57 +211,101 @@ pub struct AutoGcContext {
     pub heap_mb: u32,
     pub total_ram_mb: u64,
     pub is_64_bit: bool,
+    /// La JVM utilisée embarque Shenandoah (runtime Temurin géré par le launcher).
+    pub shenandoah: bool,
 }
 
-pub fn auto_gc_context(heap_mb: u32) -> AutoGcContext {
+pub fn auto_gc_context(heap_mb: u32, shenandoah: bool) -> AutoGcContext {
     AutoGcContext {
         cores: crate::hardware::info().logical_cores,
         heap_mb,
         total_ram_mb: crate::gc_scan::total_memory_mb().unwrap_or(0),
         is_64_bit: cfg!(target_pointer_width = "64"),
+        shenandoah,
     }
 }
 
-/// Règles Polyfrost (OneLauncher) : ZGC générationnel seulement avec Java 21+, 64 bits,
-/// au moins 12 cœurs, un heap de 8 Go et une RAM totale d'au moins 3× le heap ; sinon G1.
+/// Le runtime Temurin téléchargé par le launcher embarque Shenandoah dès Java 11 ; une JVM
+/// personnalisée (Oracle…) peut ne pas l'avoir et refuse `-XX:+UseShenandoahGC`.
+pub fn shenandoah_available(instance: &crate::models::Instance) -> bool {
+    instance
+        .java_path
+        .as_deref()
+        .map_or(true, |path| path.as_os_str().is_empty())
+}
+
+/// Règles Polyfrost (OneLauncher) complétées par des paliers Shenandoah : ZGC générationnel
+/// sur les gros PC (Java 21+, 64 bits, 12 cœurs, heap ≥ 8 Go, RAM ≥ 3× le heap) ; sinon
+/// Shenandoah (générationnel sur Java 25+) quand la JVM l'embarque et que la machine suit ;
+/// sinon G1.
 pub fn resolve_auto(java_major: u64, context: AutoGcContext) -> (GcPreset, Vec<String>) {
-    if java_major < ZGC_MIN_JAVA {
+    if java_major < SHENANDOAH_MIN_JAVA {
         return (
             GcPreset::G1,
-            vec![format!("Java {java_major} < {ZGC_MIN_JAVA} : G1")],
+            vec![format!("Java {java_major} < {SHENANDOAH_MIN_JAVA} : G1")],
         );
     }
     if !context.is_64_bit {
         return (GcPreset::G1, vec!["Java 32 bits : G1".to_string()]);
     }
-    if context.cores < ZGC_MIN_CORES {
+    if java_major >= ZGC_MIN_JAVA
+        && context.cores >= ZGC_MIN_CORES
+        && context.heap_mb >= ZGC_MIN_HEAP_MB
+        && context.total_ram_mb / ZGC_RAM_PER_HEAP >= u64::from(context.heap_mb)
+    {
         return (
-            GcPreset::G1,
-            vec![format!("{} cœurs < {ZGC_MIN_CORES} : G1", context.cores)],
-        );
-    }
-    if context.heap_mb < ZGC_MIN_HEAP_MB {
-        return (
-            GcPreset::G1,
-            vec![format!("Heap {} Mo < {ZGC_MIN_HEAP_MB} Mo : G1", context.heap_mb)],
-        );
-    }
-    if context.total_ram_mb / ZGC_RAM_PER_HEAP < u64::from(context.heap_mb) {
-        return (
-            GcPreset::G1,
+            GcPreset::ZgcGenerational,
             vec![format!(
-                "RAM totale {} Mo < {ZGC_RAM_PER_HEAP}× le heap : G1",
-                context.total_ram_mb
+                "Java {java_major}, {} cœurs, heap {} Mo, RAM {} Mo : ZGC générationnel",
+                context.cores, context.heap_mb, context.total_ram_mb
             )],
         );
     }
-    (
-        GcPreset::ZgcGenerational,
-        vec![format!(
-            "Java {java_major}, {} cœurs, heap {} Mo, RAM {} Mo : ZGC générationnel",
-            context.cores, context.heap_mb, context.total_ram_mb
-        )],
-    )
+    if context.shenandoah
+        && context.cores >= SHENANDOAH_MIN_CORES
+        && context.total_ram_mb >= u64::from(context.heap_mb) + SHENANDOAH_RAM_MARGIN_MB
+    {
+        let preset = if java_major >= SHENANDOAH_GENERATIONAL_MIN_JAVA {
+            GcPreset::ShenandoahGenerational
+        } else {
+            GcPreset::Shenandoah
+        };
+        return (
+            preset,
+            vec![format!(
+                "Java {java_major}, {} cœurs, heap {} Mo, RAM {} Mo : {}",
+                context.cores,
+                context.heap_mb,
+                context.total_ram_mb,
+                preset.label()
+            )],
+        );
+    }
+    let mut reasons = Vec::new();
+    if java_major < ZGC_MIN_JAVA {
+        reasons.push(format!("Java {java_major} < {ZGC_MIN_JAVA}"));
+    } else if context.cores < ZGC_MIN_CORES {
+        reasons.push(format!("{} cœurs < {ZGC_MIN_CORES}", context.cores));
+    } else if context.heap_mb < ZGC_MIN_HEAP_MB {
+        reasons.push(format!("Heap {} Mo < {ZGC_MIN_HEAP_MB} Mo", context.heap_mb));
+    } else {
+        reasons.push(format!(
+            "RAM totale {} Mo < {ZGC_RAM_PER_HEAP}× le heap",
+            context.total_ram_mb
+        ));
+    }
+    if !context.shenandoah {
+        reasons.push("Shenandoah absent de cette JVM".to_string());
+    } else if context.cores < SHENANDOAH_MIN_CORES {
+        reasons.push(format!("{} cœurs < {SHENANDOAH_MIN_CORES}", context.cores));
+    } else {
+        reasons.push(format!(
+            "Marge RAM {} Mo insuffisante",
+            context.total_ram_mb.saturating_sub(u64::from(context.heap_mb))
+        ));
+    }
+    reasons.push("G1 retenu".to_string());
+    (GcPreset::G1, reasons)
 }
 
 /// Java requis par une version de Minecraft quand l'instance est en mode Automatique.
@@ -304,7 +351,10 @@ pub fn resolve_for_instance(instance: &crate::models::Instance) -> GcResolution 
         .unwrap_or_else(|| default_java_major(&instance.version_id));
     let auto = requested == GcPreset::Auto;
     let (resolved, reasons) = if auto {
-        resolve_auto(java_major, auto_gc_context(instance.memory_max))
+        resolve_auto(
+            java_major,
+            auto_gc_context(instance.memory_max, shenandoah_available(instance)),
+        )
     } else {
         (
             requested,
@@ -326,6 +376,124 @@ pub fn gc_resolution(id: String, state: tauri::State<'_, crate::AppState>) -> Re
     Ok(resolve_for_instance(&instance))
 }
 
+/// Réglages réellement appliqués au lancement pour le module Performance. En mode
+/// automatique, chaque réglage est déduit du PC ; en mode manuel, les cases de
+/// l'instance décident. Rien n'est appliqué aux instances Horizon (moteur natif).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerformanceResolution {
+    pub enabled: bool,
+    pub auto: bool,
+    pub java_major: u64,
+    pub logical_cores: usize,
+    pub hybrid: bool,
+    pub jvm: bool,
+    pub priority: bool,
+    pub ecoqos: bool,
+    pub affinity: bool,
+    pub affinity_cores: Option<usize>,
+    pub gc: String,
+    pub gc_key: String,
+    pub gc_scan: bool,
+    pub shenandoah: bool,
+    pub reasons: Vec<String>,
+}
+
+pub fn resolve_performance_with_java(
+    instance: &crate::models::Instance,
+    java_major: u64,
+) -> PerformanceResolution {
+    let modules = &instance.modules;
+    let windows = cfg!(windows);
+    let layout = performance_layout();
+    let hybrid = layout.as_ref().is_some_and(|layout| layout.hybrid);
+    let logical_cores = crate::hardware::info().logical_cores;
+    let horizon = instance.loader == crate::models::Loader::Horizon;
+    let enabled = modules.performance && !horizon;
+    let auto = modules.performance_auto;
+    let shenandoah = shenandoah_available(instance);
+    let configured_gc = GcPreset::from_key(&modules.performance_gc);
+    let (resolved_gc, mut reasons) = if configured_gc == GcPreset::Auto {
+        resolve_auto(
+            java_major,
+            AutoGcContext {
+                cores: logical_cores,
+                heap_mb: instance.memory_max,
+                total_ram_mb: crate::gc_scan::total_memory_mb().unwrap_or(0),
+                is_64_bit: cfg!(target_pointer_width = "64"),
+                shenandoah,
+            },
+        )
+    } else {
+        (
+            configured_gc,
+            vec![format!("{} sélectionné manuellement", configured_gc.label())],
+        )
+    };
+    if !windows {
+        reasons.push("Priorité, EcoQoS et affinité : Windows uniquement".to_string());
+    } else if hybrid {
+        reasons.push(format!(
+            "CPU hybride : {} P-cores sur {} threads",
+            layout.as_ref().map(|layout| layout.p_cores).unwrap_or(0),
+            logical_cores
+        ));
+    } else {
+        reasons.push(format!(
+            "CPU homogène ({logical_cores} cœurs) : pas d’affinité P-cores"
+        ));
+    }
+    if !shenandoah {
+        reasons.push("JVM personnalisée : Shenandoah exclu de l’automatique".to_string());
+    }
+    if horizon {
+        reasons.push("Instance Horizon : réglages Java non applicables".to_string());
+    }
+    let jvm = enabled && if auto { true } else { modules.performance_jvm };
+    let priority = enabled && if auto { windows } else { modules.performance_priority };
+    let ecoqos = enabled && if auto { windows } else { modules.performance_ecoqos };
+    let affinity = enabled
+        && if auto {
+            windows && hybrid
+        } else {
+            windows && modules.performance_affinity
+        };
+    PerformanceResolution {
+        enabled,
+        auto,
+        java_major,
+        logical_cores,
+        hybrid,
+        jvm,
+        priority,
+        ecoqos,
+        affinity,
+        affinity_cores: affinity.then(|| layout.as_ref().map(|layout| layout.p_cores)).flatten(),
+        gc: resolved_gc.key().to_string(),
+        gc_key: configured_gc.key().to_string(),
+        gc_scan: enabled && if auto { true } else { modules.performance_gc_scan },
+        shenandoah,
+        reasons,
+    }
+}
+
+pub fn resolve_performance(instance: &crate::models::Instance) -> PerformanceResolution {
+    let java_major = instance
+        .java_major
+        .map(u64::from)
+        .unwrap_or_else(|| default_java_major(&instance.version_id));
+    resolve_performance_with_java(instance, java_major)
+}
+
+#[tauri::command]
+pub fn performance_resolution(
+    id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<PerformanceResolution> {
+    let instance = state.store.instance(&id)?;
+    Ok(resolve_performance(&instance))
+}
+
 pub fn apply_performance_jvm(
     jvm: &mut Vec<String>,
     cores: Option<usize>,
@@ -342,7 +510,8 @@ pub fn apply_performance_jvm(
     }
     let heap = xmx_mb(jvm);
     let resolved = match preset {
-        GcPreset::Auto => resolve_auto(java_major, auto_gc_context(heap.unwrap_or(0))).0,
+        // Repli sûr : le lancement résout déjà `Auto` avec le contexte complet (Shenandoah inclus).
+        GcPreset::Auto => resolve_auto(java_major, auto_gc_context(heap.unwrap_or(0), false)).0,
         other => other,
     };
     let mut flags = if custom_collector {
@@ -381,10 +550,20 @@ pub fn apply_performance_jvm(
     }
 }
 
-pub fn performance_core_count() -> Option<usize> {
+/// Disposition des cœurs d'un CPU (Windows) : masque des P-cores, leur nombre, le total
+/// de threads et si le CPU est hybride (plusieurs classes d'efficacité).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerformanceCores {
+    pub mask: usize,
+    pub p_cores: usize,
+    pub logical_cores: usize,
+    pub hybrid: bool,
+}
+
+pub fn performance_layout() -> Option<PerformanceCores> {
     #[cfg(windows)]
     {
-        windows_tuning::performance_core_mask().map(|(_, cores)| cores)
+        windows_tuning::performance_core_mask()
     }
     #[cfg(not(windows))]
     {
@@ -392,21 +571,14 @@ pub fn performance_core_count() -> Option<usize> {
     }
 }
 
-pub fn tune_process(pid: u32, modules: &ModuleState, cores: Option<usize>) {
+pub fn tune_process(pid: u32, priority: bool, ecoqos: bool, affinity: bool) {
     #[cfg(windows)]
     {
-        if modules.performance {
-            windows_tuning::tune(
-                pid,
-                modules.performance_priority,
-                modules.performance_ecoqos,
-                modules.performance_affinity && cores.is_some(),
-            );
-        }
+        windows_tuning::tune(pid, priority, ecoqos, affinity);
     }
     #[cfg(not(windows))]
     {
-        let _ = (pid, modules, cores);
+        let _ = (pid, priority, ecoqos, affinity);
     }
 }
 
@@ -447,7 +619,7 @@ mod windows_tuning {
         state_mask: u32,
     }
 
-    pub fn performance_core_mask() -> Option<(usize, usize)> {
+    pub fn performance_core_mask() -> Option<super::PerformanceCores> {
         let mut length: u32 = 0;
         unsafe {
             GetLogicalProcessorInformationEx(
@@ -475,6 +647,8 @@ mod windows_tuning {
 
         let mut offset = 0usize;
         let mut max_efficiency = 0u8;
+        let mut min_efficiency = u8::MAX;
+        let mut logical_cores = 0usize;
         let mut cores: Vec<(u8, u16, usize)> = Vec::new();
         while offset + 8 <= length as usize {
             let size =
@@ -488,6 +662,8 @@ mod windows_tuning {
             let first_mask =
                 u64::from_ne_bytes(buffer.get(offset + 32..offset + 40)?.try_into().ok()?) as usize;
             max_efficiency = max_efficiency.max(efficiency);
+            min_efficiency = min_efficiency.min(efficiency);
+            logical_cores += first_mask.count_ones() as usize;
             cores.push((efficiency, group_count, first_mask));
             offset += size;
         }
@@ -503,7 +679,13 @@ mod windows_tuning {
         if mask == 0 {
             return None;
         }
-        Some((mask, core_count.max(1)))
+        let p_cores = core_count.max(1);
+        Some(super::PerformanceCores {
+            mask,
+            p_cores,
+            logical_cores: logical_cores.max(p_cores),
+            hybrid: min_efficiency < max_efficiency,
+        })
     }
 
     pub fn tune(pid: u32, priority: bool, ecoqos: bool, affinity: bool) {
@@ -538,9 +720,9 @@ mod windows_tuning {
             }
         }
         if affinity {
-            if let Some((mask, _)) = performance_core_mask() {
+            if let Some(layout) = performance_core_mask() {
                 unsafe {
-                    SetProcessAffinityMask(handle, mask);
+                    SetProcessAffinityMask(handle, layout.mask);
                 }
             }
         }
@@ -685,6 +867,7 @@ mod tests {
             heap_mb: 8192,
             total_ram_mb: 32_768,
             is_64_bit: true,
+            shenandoah: false,
         };
         assert_eq!(super::resolve_auto(21, strong).0, GcPreset::ZgcGenerational);
 
@@ -712,6 +895,105 @@ mod tests {
             ..strong
         };
         assert_eq!(super::resolve_auto(21, short).0, GcPreset::G1);
+    }
+
+    #[test]
+    fn resolves_shenandoah_tiers_when_available() {
+        let modest = super::AutoGcContext {
+            cores: 8,
+            heap_mb: 6144,
+            total_ram_mb: 16_384,
+            is_64_bit: true,
+            shenandoah: true,
+        };
+        assert_eq!(super::resolve_auto(17, modest).0, GcPreset::Shenandoah);
+        assert_eq!(
+            super::resolve_auto(25, modest).0,
+            GcPreset::ShenandoahGenerational
+        );
+        let custom_jvm = super::AutoGcContext {
+            shenandoah: false,
+            ..modest
+        };
+        assert_eq!(super::resolve_auto(17, custom_jvm).0, GcPreset::G1);
+        let big = super::AutoGcContext {
+            cores: 16,
+            heap_mb: 8192,
+            total_ram_mb: 32_768,
+            ..modest
+        };
+        assert_eq!(super::resolve_auto(21, big).0, GcPreset::ZgcGenerational);
+        let tight_ram = super::AutoGcContext {
+            total_ram_mb: 6_144,
+            ..modest
+        };
+        assert_eq!(super::resolve_auto(17, tight_ram).0, GcPreset::G1);
+        let few_cores = super::AutoGcContext {
+            cores: 4,
+            ..modest
+        };
+        assert_eq!(super::resolve_auto(17, few_cores).0, GcPreset::G1);
+    }
+
+    fn instance(loader: crate::models::Loader) -> crate::models::Instance {
+        crate::models::Instance {
+            id: "i".into(),
+            name: "Test".into(),
+            version_id: "1.21.11".into(),
+            loader,
+            loader_version: None,
+            color: "#8b5cf6".into(),
+            memory_min: 512,
+            memory_max: 4096,
+            resolution_width: 1280,
+            resolution_height: 720,
+            fullscreen: false,
+            close_on_launch: false,
+            java_path: None,
+            java_major: Some(21),
+            jvm_arguments: String::new(),
+            server_address: None,
+            icon_url: None,
+            icon_file: None,
+            modules: crate::models::ModuleState::default(),
+            graphics_mode: crate::models::GraphicsMode::Auto,
+            created_at: chrono::Utc::now(),
+            last_played_at: None,
+            total_play_seconds: 0,
+            perf_profile: None,
+            perf_optional: Vec::new(),
+            perf_experimental: false,
+        }
+    }
+
+    #[test]
+    fn auto_performance_enables_detected_settings() {
+        let mut tested = instance(crate::models::Loader::Fabric);
+        let resolution = super::resolve_performance(&tested);
+        assert!(resolution.enabled && resolution.auto && resolution.jvm);
+        assert!(resolution.gc_scan);
+        assert_eq!(resolution.gc_key, "auto");
+        assert_ne!(resolution.gc, "auto");
+        assert_eq!(resolution.priority, cfg!(windows));
+        assert_eq!(resolution.ecoqos, cfg!(windows));
+        assert_eq!(resolution.affinity, cfg!(windows) && resolution.hybrid);
+
+        tested.modules.performance_auto = false;
+        tested.modules.performance_gc_scan = false;
+        let manual = super::resolve_performance(&tested);
+        assert!(!manual.auto && !manual.jvm && !manual.priority);
+        assert!(!manual.ecoqos && !manual.affinity && !manual.gc_scan);
+
+        tested.modules.performance = false;
+        let disabled = super::resolve_performance(&tested);
+        assert!(!disabled.enabled && !disabled.jvm && !disabled.gc_scan);
+    }
+
+    #[test]
+    fn horizon_never_gets_java_tweaks() {
+        let resolution = super::resolve_performance(&instance(crate::models::Loader::Horizon));
+        assert!(!resolution.enabled && !resolution.jvm);
+        assert!(!resolution.gc_scan && !resolution.affinity);
     }
 
     #[test]

@@ -72,7 +72,9 @@ fn validate(input: &InstanceInput) -> Result<()> {
                 "Version de Java invalide : choisissez Java 8, 11, 17, 21 ou 25",
             ));
         }
-        if input.modules.performance && input.modules.performance_jvm {
+        if input.modules.performance
+            && (input.modules.performance_auto || input.modules.performance_jvm)
+        {
             crate::modules::GcPreset::from_key(&input.modules.performance_gc)
                 .ensure_supported(u64::from(major))?;
         }

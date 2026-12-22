@@ -58,6 +58,7 @@ impl AppState {
     fn new() -> Self {
         let store = store::Store::new().expect("Impossible d’initialiser le stockage XalLauncher");
         store.migrate_gc_default();
+        store.migrate_performance_auto();
         let discord = Arc::new(discord::Discord::new(store.clone()));
         Self {
             store,
@@ -153,6 +154,7 @@ pub fn run() {
             pack_index::provider_projects,
             pack_index::list_categories,
             modules::gc_resolution,
+            modules::performance_resolution,
             perf_bundle::perf_bundle_catalog,
             perf_bundle::perf_bundle_info,
             perf_bundle::set_perf_selection,

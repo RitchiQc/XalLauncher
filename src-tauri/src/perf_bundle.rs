@@ -948,7 +948,7 @@ fn disable_conflicting_entries(game_dir: &Path, dropped: &[String]) -> Vec<Strin
 }
 
 /// Conflits inconditionnels (`breaks: "*"`) déclarés par les mods installés.
-fn breaks_conflicts(game_dir: &Path) -> Vec<String> {
+pub(crate) fn breaks_conflicts(game_dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
         return Vec::new();
     };

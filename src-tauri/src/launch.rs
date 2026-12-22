@@ -515,6 +515,30 @@ fn server_arguments(server: &str, quick_play: bool) -> Result<Vec<String>> {
     }
 }
 
+/// XalVulkan ne compose la frame OpenGL vers Vulkan que sur demande explicite :
+/// en mode Vulkan sur 1.21.11–26.1, on ajoute le drapeau si le mod est installé
+/// et que l’utilisateur ne l’a pas déjà fixé dans ses arguments JVM.
+pub(crate) fn xalvulkan_compose_flag(
+    version_id: &str,
+    mode: crate::models::GraphicsMode,
+    game_dir: &Path,
+    jvm: &[String],
+) -> Option<String> {
+    if mode != crate::models::GraphicsMode::Vulkan || crate::graphics::supports_vulkan(version_id) {
+        return None;
+    }
+    if jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dxalvulkan.compose="))
+    {
+        return None;
+    }
+    let installed = crate::graphics::read_mods(game_dir)
+        .iter()
+        .any(|module| module.id == "xalvulkan");
+    installed.then(|| "-Dxalvulkan.compose=true".to_string())
+}
+
 #[tauri::command]
 pub async fn launch_instance(
     id: String,
@@ -579,6 +603,13 @@ pub async fn launch_instance(
         .clone();
     let game_dir = state.store.game_dir(&id);
     fs::create_dir_all(&game_dir)?;
+    let conflicts = crate::perf_bundle::breaks_conflicts(&game_dir);
+    if !conflicts.is_empty() {
+        return Err(AppError::new(format!(
+            "Mods incompatibles installés : {}. Déplacez l’un des deux jars dans mods-disabled avant de lancer.",
+            conflicts.join(" ; ")
+        )));
+    }
     let natives_dir = state
         .store
         .root()
@@ -684,6 +715,14 @@ pub async fn launch_instance(
             .map_err(|error| AppError::new(format!("Arguments JVM invalides : {error}")))?;
         jvm.extend(custom);
     }
+    if let Some(flag) = xalvulkan_compose_flag(
+        &instance.version_id,
+        instance.graphics_mode,
+        &game_dir,
+        &jvm,
+    ) {
+        jvm.push(flag);
+    }
     if instance.modules.branding {
         for (key, value) in [
             ("minecraft.launcher.brand", "XalLauncher"),
@@ -695,35 +734,26 @@ pub async fn launch_instance(
             }
         }
     }
-    let performance_cores = if instance.modules.performance && instance.modules.performance_affinity
-    {
-        crate::modules::performance_core_count()
+    // Réglages Performance : mode automatique (détecté d'après le PC) ou cases manuelles.
+    let performance = crate::modules::resolve_performance_with_java(&instance, java_major);
+    let performance_cores = if performance.affinity {
+        performance.affinity_cores.or(performance.affinity.then_some(performance.logical_cores))
     } else {
         None
     };
     let mut gc_preset_key: Option<String> = None;
-    if instance.modules.performance && instance.modules.performance_jvm {
-        let requested = crate::modules::GcPreset::from_key(&instance.modules.performance_gc);
-        let preset = match requested {
-            crate::modules::GcPreset::Auto => {
-                let (resolved, reasons) = crate::modules::resolve_auto(
-                    java_major,
-                    crate::modules::auto_gc_context(instance.memory_max),
-                );
-                tracing::info!(
-                    "GC automatique : {} — {}",
-                    resolved.label(),
-                    reasons.join(" ; ")
-                );
-                resolved
-            }
-            other => other,
-        };
+    if performance.jvm {
+        let preset = crate::modules::GcPreset::from_key(&performance.gc);
         preset.ensure_supported(java_major)?;
+        tracing::info!(
+            "Performance : GC {} — {}",
+            preset.label(),
+            performance.reasons.join(" ; ")
+        );
         crate::modules::apply_performance_jvm(&mut jvm, performance_cores, preset, java_major);
         gc_preset_key = Some(preset.key().to_string());
     }
-    let gc_log = if instance.modules.performance && instance.modules.performance_gc_scan {
+    let gc_log = if performance.gc_scan {
         let path = game_dir.join("logs").join("xal-gc.log");
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -841,7 +871,12 @@ pub async fn launch_instance(
         .spawn()
         .context("Impossible de démarrer le processus Minecraft")?;
     let pid = child.id();
-    crate::modules::tune_process(pid, &instance.modules, performance_cores);
+    crate::modules::tune_process(
+        pid,
+        performance.priority,
+        performance.ecoqos,
+        performance.affinity,
+    );
     let started_at = Utc::now();
     let presence_server = server_override
         .clone()
@@ -899,9 +934,10 @@ pub async fn launch_instance(
                 instance_id: id.clone(),
                 log_path,
                 java_major,
-                cores: performance_cores,
+                cores: Some(performance.logical_cores),
                 heap_mb: instance.memory_max,
-                preset: gc_preset_key.unwrap_or_else(|| instance.modules.performance_gc.clone()),
+                preset: gc_preset_key.unwrap_or_else(|| performance.gc.clone()),
+                shenandoah: performance.shenandoah,
             },
         );
     }
@@ -1180,9 +1216,13 @@ pub async fn read_instance_log(
 mod tests {
     use super::{
         ignore_game_jar, needs_discord_hint, quick_play_supported, rules_allow, server_arguments,
-        substitute, validate_artifact_path, DISCORD_DETECTION_ARGUMENT, VANILLA_MAIN_CLASS,
+        substitute, validate_artifact_path, xalvulkan_compose_flag, DISCORD_DETECTION_ARGUMENT,
+        VANILLA_MAIN_CLASS,
     };
+    use crate::models::GraphicsMode;
     use serde_json::json;
+    use std::fs;
+    use std::io::Write;
 
     #[test]
     fn evaluates_platform_rules() {
@@ -1285,5 +1325,43 @@ mod tests {
     fn discord_hint_carries_the_vanilla_main_class() {
         assert!(DISCORD_DETECTION_ARGUMENT.contains(VANILLA_MAIN_CLASS));
         assert!(DISCORD_DETECTION_ARGUMENT.starts_with("-D"));
+    }
+
+    #[test]
+    fn enables_xalvulkan_compose_only_in_vulkan_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let file = fs::File::create(mods.join("xalvulkan-0.11.1+1.21.11.jar")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"schemaVersion":1,"id":"xalvulkan","version":"0.11.1+1.21.11"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+
+        assert_eq!(
+            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &[])
+                .as_deref(),
+            Some("-Dxalvulkan.compose=true")
+        );
+        assert_eq!(
+            xalvulkan_compose_flag("1.21.11", GraphicsMode::Auto, directory.path(), &[]),
+            None
+        );
+        let fixed = vec!["-Dxalvulkan.compose=false".to_string()];
+        assert_eq!(
+            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed),
+            None
+        );
+        assert_eq!(
+            xalvulkan_compose_flag("26.2", GraphicsMode::Vulkan, directory.path(), &[]),
+            None
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]),
+            None
+        );
     }
 }

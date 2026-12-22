@@ -5,8 +5,11 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleState {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub performance: bool,
+    /// Réglages Performance détectés automatiquement d'après le PC (défaut).
+    #[serde(default = "default_true")]
+    pub performance_auto: bool,
     #[serde(default)]
     pub performance_jvm: bool,
     #[serde(default)]
@@ -38,7 +41,8 @@ fn default_gc() -> String {
 impl Default for ModuleState {
     fn default() -> Self {
         Self {
-            performance: false,
+            performance: true,
+            performance_auto: true,
             performance_jvm: false,
             performance_priority: false,
             performance_ecoqos: false,

@@ -81,6 +81,8 @@ pub struct ScanOptions {
     pub cores: Option<usize>,
     pub heap_mb: u32,
     pub preset: String,
+    /// La JVM utilisée embarque Shenandoah (runtime Temurin géré).
+    pub shenandoah: bool,
 }
 
 fn heap_regex() -> &'static Regex {
@@ -370,6 +372,7 @@ impl GcAggregate {
             options.cores,
             options.heap_mb,
             total_memory_mb(),
+            options.shenandoah,
         );
         let mut history = self.history.clone();
         if self.samples > 0 {
@@ -503,6 +506,7 @@ pub fn recommend(
     cores: Option<usize>,
     heap_mb: u32,
     total_ram_mb: Option<u64>,
+    shenandoah: bool,
 ) -> (GcPreset, Vec<String>) {
     if java_major < 15 {
         return (
@@ -576,7 +580,14 @@ pub fn recommend(
             ],
         );
     }
-    let (preset, label) = if java_major >= 21 {
+    let core_count = cores.unwrap_or(0);
+    let (preset, label) = if java_major >= 21 && core_count >= 12 && heap_mb >= 8_192 {
+        (GcPreset::ZgcGenerational, "ZGC générationnel")
+    } else if shenandoah && java_major >= 25 {
+        (GcPreset::ShenandoahGenerational, "Shenandoah générationnel")
+    } else if shenandoah && java_major >= 15 {
+        (GcPreset::Shenandoah, "Shenandoah")
+    } else if java_major >= 21 {
         (GcPreset::ZgcGenerational, "ZGC générationnel")
     } else {
         (GcPreset::Zgc, "ZGC")
@@ -877,7 +888,7 @@ mod tests {
     #[test]
     fn keeps_current_preset_when_pauses_are_already_short() {
         let (preset, reasons) =
-            recommend(GcPreset::G1, 32.0, 2.5, 12, 21, Some(8), 6144, Some(32768));
+            recommend(GcPreset::G1, 32.0, 2.5, 12, 21, Some(8), 6144, Some(32768), false);
         assert_eq!(preset, GcPreset::G1);
         assert!(reasons
             .iter()
@@ -892,6 +903,7 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(concurrent, GcPreset::ZgcGenerational);
         assert!(concurrent_reasons
@@ -910,6 +922,7 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(preset, GcPreset::ZgcGenerational);
         assert!(reasons.iter().any(|reason| reason.contains("concurrent")));
@@ -926,6 +939,7 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(preset, GcPreset::Zgc);
     }
@@ -941,6 +955,7 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(preset, GcPreset::ZgcGenerational);
         assert!(reasons.iter().any(|reason| reason == "Pauses max 310 ms"));
@@ -957,6 +972,7 @@ mod tests {
             Some(16),
             10240,
             Some(65217),
+            false,
         );
         assert_eq!(current, GcPreset::ZgcGenerational);
         assert!(reasons.iter().any(|reason| reason == "Pauses max 61 µs"));
@@ -1006,6 +1022,7 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(preset, GcPreset::ZgcGenerational);
         assert!(reasons.iter().any(|reason| reason.contains("Pauses")));
@@ -1019,8 +1036,53 @@ mod tests {
             Some(8),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(legacy, GcPreset::Zgc);
+    }
+
+    #[test]
+    fn recommends_shenandoah_on_modest_machines() {
+        let (classic, reasons) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            17,
+            Some(8),
+            6144,
+            Some(16384),
+            true,
+        );
+        assert_eq!(classic, GcPreset::Shenandoah);
+        assert!(reasons.iter().any(|reason| reason.contains("Shenandoah")));
+
+        let (generational, _) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            25,
+            Some(8),
+            6144,
+            Some(16384),
+            true,
+        );
+        assert_eq!(generational, GcPreset::ShenandoahGenerational);
+
+        // Sans Shenandoah dans la JVM, on garde ZGC comme avant.
+        let (custom_jvm, _) = recommend(
+            GcPreset::G1,
+            310.0,
+            12.0,
+            30,
+            17,
+            Some(8),
+            6144,
+            Some(16384),
+            false,
+        );
+        assert_eq!(custom_jvm, GcPreset::Zgc);
     }
 
     #[test]
@@ -1034,14 +1096,15 @@ mod tests {
             Some(4),
             6144,
             Some(32768),
+            false,
         );
         assert_eq!(low_cores, GcPreset::G1);
         assert!(reasons.iter().any(|reason| reason.contains("cœurs")));
 
-        let (low_ram, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 21, Some(8), 6144, Some(7168));
+        let (low_ram, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 21, Some(8), 6144, Some(7168), false);
         assert_eq!(low_ram, GcPreset::G1);
 
-        let (old_java, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 8, Some(8), 4096, Some(32768));
+        let (old_java, _) = recommend(GcPreset::G1, 310.0, 12.0, 30, 8, Some(8), 4096, Some(32768), false);
         assert_eq!(old_java, GcPreset::G1);
     }
 
