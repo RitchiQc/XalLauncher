@@ -488,6 +488,7 @@ export interface PerfBundleEntry {
   note: string;
   group: "required" | "optional" | "experimental" | "local";
   installed: boolean;
+  provider: string;
 }
 
 export interface PerfBundleProfile {
@@ -511,6 +512,13 @@ export interface PerfBundleExcluded {
   reason: "gl_only" | "needs_patch";
 }
 
+export interface PerfBundleCatalog {
+  minecraft: string;
+  profiles: PerfBundleProfile[];
+  localDir: string;
+  curseforgeReady: boolean;
+}
+
 export interface PerfBundleInfo {
   supported: boolean;
   minecraft: string;
@@ -519,6 +527,7 @@ export interface PerfBundleInfo {
   manual: PerfBundleManual[];
   localDir: string;
   excluded: PerfBundleExcluded[];
+  curseforgeReady: boolean;
 }
 
 export interface PerfBundleReport {

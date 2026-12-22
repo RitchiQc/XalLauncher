@@ -1,33 +1,38 @@
 import { useEffect, useMemo, useState } from "react";
-import { Cpu, Download } from "lucide-react";
-import { Button, Toggle } from "@/components/UI";
+import { listen } from "@tauri-apps/api/event";
+import { Cpu, Download, FolderOpen } from "lucide-react";
+import { Button, ProgressBar, Toggle } from "@/components/UI";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useLauncher } from "@/state/LauncherContext";
-import type { PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, PerfBundleReport } from "@/types";
+import type { PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, ProgressEvent } from "@/types";
 
-function Group({ title, entries, t }: { title: string; entries: PerfBundleEntry[]; t: ReturnType<typeof useI18n>["t"] }) {
+type Translate = ReturnType<typeof useI18n>["t"];
+
+function Group({ title, entries, t }: { title: string; entries: PerfBundleEntry[]; t: Translate }) {
   if (!entries.length) return null;
   return <div className="perf-group">
     <h4>{title}</h4>
     <ul className="perf-list">
       {entries.map((entry) => <li key={entry.slug}>
-        <span>{entry.name}{entry.version ? ` ${entry.version}` : ""}</span>
-        <span className={entry.installed ? "badge ok" : "badge"}>{entry.installed ? t("perf.installed") : t("perf.missing")}</span>
-        {entry.note ? <span className="muted"> — {entry.note}</span> : null}
+        <span className="perf-entry-name">{entry.name}{entry.version ? <small>{entry.version}</small> : null}
+          {entry.provider === "curseforge" ? <span className="perf-provider">{t("perf.providerCurseforge")}</span> : null}
+        </span>
+        <span className={entry.installed ? "perf-badge ok" : "perf-badge"}>{entry.installed ? t("perf.installed") : t("perf.missing")}</span>
+        {entry.note ? <span className="perf-entry-note">{entry.note}</span> : null}
       </li>)}
     </ul>
   </div>;
 }
 
-function ExcludedGroup({ title, excluded, t }: { title: string; excluded: PerfBundleExcluded[]; t: ReturnType<typeof useI18n>["t"] }) {
+function ExcludedGroup({ title, excluded, t }: { title: string; excluded: PerfBundleExcluded[]; t: Translate }) {
   if (!excluded.length) return null;
   return <div className="perf-group">
     <h4>{title}</h4>
     <ul className="perf-list">
       {excluded.map((item) => <li key={item.id}>
-        <span>{item.name}{item.version ? ` ${item.version}` : ""}</span>
-        <span className="badge">{t(item.reason === "gl_only" ? "perf.reasonGlOnly" : "perf.reasonNeedsPatch")}</span>
+        <span className="perf-entry-name">{item.name}{item.version ? <small>{item.version}</small> : null}</span>
+        <span className="perf-badge">{t(item.reason === "gl_only" ? "perf.reasonGlOnly" : "perf.reasonNeedsPatch")}</span>
       </li>)}
     </ul>
   </div>;
@@ -40,12 +45,23 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
   const [profile, setProfile] = useState("");
   const [optional, setOptional] = useState<string[]>([]);
   const [experimental, setExperimental] = useState(false);
-  const [duplicate, setDuplicate] = useState(true);
+  const [duplicate, setDuplicate] = useState(false);
   const [backup, setBackup] = useState(false);
   const [strict, setStrict] = useState(false);
   const [applySettings, setApplySettings] = useState(true);
-  const [report, setReport] = useState<PerfBundleReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [packProgress, setPackProgress] = useState<{ label: string; current: number; total: number }>();
   const [convertReport, setConvertReport] = useState<PerfBundleConvertReport | null>(null);
+
+  async function loadInfo() {
+    try {
+      const value = await api.perfBundleInfo(instanceId);
+      setInfo(value);
+      setProfile((current) => current || value.profiles[0]?.key || "");
+    } catch {
+      setInfo(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -59,27 +75,35 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     return () => { active = false; };
   }, [instanceId]);
 
+  useEffect(() => {
+    let active = true;
+    let stop: (() => void) | undefined;
+    void listen<ProgressEvent>("download-progress", (event) => {
+      if (!active || event.payload.operation !== "perf") return;
+      setPackProgress({ label: event.payload.label, current: event.payload.current, total: event.payload.total });
+    }).then((unlisten) => { if (active) stop = unlisten; else unlisten(); });
+    return () => { active = false; stop?.(); };
+  }, []);
+
   const current: PerfBundleProfile | undefined = useMemo(
     () => info?.profiles.find((item) => item.key === profile),
     [info, profile],
   );
 
-  async function install() {
-    const result = await perform(
-      () => api.installPerfBundle(instanceId, profile, optional, experimental),
-      t("perf.title"),
-    );
-    if (result) setReport(result);
-  }
-
   async function convert() {
+    setBusy(true);
+    setConvertReport(null);
+    setPackProgress(undefined);
     const result = await perform(
       () => api.convertInstanceToPerf(instanceId, profile, optional, experimental, duplicate, backup, strict, applySettings),
       t("perf.converted"),
     );
+    setBusy(false);
+    setPackProgress(undefined);
     if (result) {
       setConvertReport(result);
       void refreshInstances();
+      void loadInfo();
     }
   }
 
@@ -89,8 +113,9 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     optional: current?.entries.filter((entry) => entry.group === "optional") ?? [],
     experimental: current?.entries.filter((entry) => entry.group === "experimental") ?? [],
   };
+  const needsCurseforge = !info.curseforgeReady && (current?.entries.some((entry) => entry.provider === "curseforge") ?? false);
 
-  return <section className="module-card enabled">
+  return <section className="module-card enabled perf-panel">
     <header>
       <Cpu />
       <div>
@@ -103,37 +128,55 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         {info.profiles.map((item) => <Button
           key={item.key}
           variant={item.key === profile ? "primary" : "secondary"}
+          disabled={busy}
           onClick={() => setProfile(item.key)}
         >{item.label}</Button>)}
       </div>
       {current ? <p className="muted">{current.description}</p> : null}
+      {needsCurseforge ? <p className="module-warning">{t("perf.needCurseforgeKey")}</p> : null}
       <Group title={t("perf.required")} entries={groups.required} t={t} />
       {groups.optional.length ? <div className="perf-group">
         <h4>{t("perf.optional")}</h4>
         {groups.optional.map((entry) => <Toggle
           key={entry.slug}
           checked={optional.includes(entry.slug)}
+          disabled={busy}
           onChange={(value) => setOptional((list) => value ? [...list, entry.slug] : list.filter((slug) => slug !== entry.slug))}
           label={`${entry.name}${entry.version ? ` ${entry.version}` : ""}`}
+          hint={entry.installed ? t("perf.installed") : undefined}
         />)}
       </div> : null}
       {groups.experimental.length ? <div className="perf-group">
         <h4>{t("perf.experimental")}</h4>
-        <Toggle checked={experimental} onChange={setExperimental} label={groups.experimental.map((entry) => entry.name).join(", ")} />
+        <Toggle checked={experimental} disabled={busy} onChange={setExperimental} label={groups.experimental.map((entry) => entry.name).join(", ")} />
       </div> : null}
       <Group title={t("perf.local")} entries={info.local} t={t} />
-      <p className="muted">{t("perf.localDir", { path: info.localDir })}</p>
-      <Group title={t("perf.manual")} entries={info.manual.map((item) => ({ ...item, version: "", group: "local", installed: false }))} t={t} />
+      <div className="perf-local">
+        <p className="muted">{t("perf.localDir", { path: info.localDir })}</p>
+        <Button variant="secondary" disabled={busy} onClick={() => void api.openPerfLocalDir(instanceId)}>
+          <FolderOpen size={15} />{t("perf.localOpen")}
+        </Button>
+      </div>
+      {info.manual.length ? <Group
+        title={t("perf.manual")}
+        entries={info.manual.map((item) => ({ slug: item.slug, name: item.name, version: "", note: item.note, group: "local" as const, installed: false, provider: item.source }))}
+        t={t}
+      /> : null}
       <ExcludedGroup title={t("perf.excluded")} excluded={info.excluded} t={t} />
       <div className="perf-group">
         <h4>{t("perf.convert")}</h4>
-        <Toggle checked={duplicate} onChange={setDuplicate} label={t("perf.convertDuplicate")} />
-        {!duplicate ? <Toggle checked={backup} onChange={setBackup} label={t("perf.convertBackup")} /> : null}
-        <Toggle checked={strict} onChange={setStrict} label={t("perf.convertStrict")} />
-        <Toggle checked={applySettings} onChange={setApplySettings} label={t("perf.convertSettings")} />
+        <Toggle checked={duplicate} disabled={busy} onChange={setDuplicate} label={t("perf.convertDuplicate")} hint={duplicate ? t("perf.convertDuplicateHint") : undefined} />
+        {!duplicate ? <Toggle checked={backup} disabled={busy} onChange={setBackup} label={t("perf.convertBackup")} /> : null}
+        <Toggle checked={strict} disabled={busy} onChange={setStrict} label={t("perf.convertStrict")} />
+        <Toggle checked={applySettings} disabled={busy} onChange={setApplySettings} label={t("perf.convertSettings")} />
       </div>
-      <Button onClick={() => void convert()}><Download /> {t("perf.convertAction")}</Button>
-      <Button variant="secondary" onClick={() => void install()}>{t("perf.install")}</Button>
+      <div className="perf-actions">
+        <Button loading={busy} disabled={busy} onClick={() => void convert()}><Download size={16} />{t("perf.convertAction")}</Button>
+      </div>
+      {busy && packProgress ? <ProgressBar
+        value={packProgress.total ? (packProgress.current / packProgress.total) * 100 : 0}
+        label={`${packProgress.label} · ${packProgress.current}/${packProgress.total}`}
+      /> : null}
       {convertReport ? <>
         <p className="muted">{t("perf.report", { installed: convertReport.installed.length, skipped: convertReport.skipped.length, failed: convertReport.failed.length })}</p>
         <p className="muted">{t("perf.localReport", { copied: convertReport.localCopied.join(", ") || "—", missing: convertReport.localMissing.join(", ") || "—" })}</p>
@@ -141,10 +184,6 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         {convertReport.disabledFiles.length ? <p className="muted">{t("perf.disabledReport", { files: convertReport.disabledFiles.join(", ") })}</p> : null}
         {convertReport.backup ? <p className="muted">{t("perf.backupReport", { name: convertReport.backup })}</p> : null}
         {convertReport.failed.length ? <p className="muted">{convertReport.failed.join(" · ")}</p> : null}
-      </> : report ? <>
-        <p className="muted">{t("perf.report", { installed: report.installed.length, skipped: report.skipped.length, failed: report.failed.length })}</p>
-        <p className="muted">{t("perf.localReport", { copied: report.localCopied.join(", ") || "—", missing: report.localMissing.join(", ") || "—" })}</p>
-        {report.failed.length ? <p className="muted">{report.failed.join(" · ")}</p> : null}
       </> : null}
     </>}
   </section>;

@@ -249,19 +249,19 @@ impl Default for AppSettings {
     }
 }
 
-fn default_color() -> String {
+pub(crate) fn default_color() -> String {
     "#8b5cf6".into()
 }
-fn default_min_memory() -> u32 {
+pub(crate) fn default_min_memory() -> u32 {
     512
 }
-fn default_memory() -> u32 {
+pub(crate) fn default_memory() -> u32 {
     4096
 }
-fn default_width() -> u32 {
+pub(crate) fn default_width() -> u32 {
     1280
 }
-fn default_height() -> u32 {
+pub(crate) fn default_height() -> u32 {
     720
 }
 

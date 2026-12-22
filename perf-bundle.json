@@ -22,7 +22,8 @@
         { "slug": "asynclogger", "mod_id": "asynclogger", "name": "AsyncLogger", "version": "2.2.3+1.21.11", "note": "Journalisation hors thread de rendu" },
         { "slug": "structure-layout-optimizer", "mod_id": "structure_layout_optimizer", "name": "Structure Layout Optimizer", "version": "1.1.7+1.21.11" },
         { "slug": "faster-shadow-mapper", "mod_id": "fastershadowmapper", "name": "Faster Shadow Mapper", "version": "1.0.2+1.21.11" },
-        { "slug": "spark", "mod_id": "spark", "name": "spark", "version": "1.10.170", "note": "Profilage FPS (/sparkc)" }
+        { "slug": "spark", "mod_id": "spark", "name": "spark", "version": "1.10.170", "note": "Profilage FPS (/sparkc)" },
+        { "slug": "modernfix", "mod_id": "modernfix", "name": "ModernFix", "provider": "curseforge", "note": "Optimisations du chargement et du démarrage (CurseForge)" }
       ],
       "optional": [
         { "slug": "cull-fewer-leaves", "mod_id": "cullfewerleaves", "name": "Cull Fewer Leaves", "version": "1.1.2+1.21.11" },
@@ -51,7 +52,5 @@
     { "id": "xalvulkan", "name": "XalVulkan", "file": "xalvulkan", "note": "Backend Vulkan pour 1.21.11 → 26.1 (obligatoire pour Vulkan sur 1.21.11)" },
     { "id": "xaloptimizer", "name": "XalOptimizer", "file": "xaloptimizer", "note": "f3Cache, textWidthCache, dynamicFps, quickPackLoad" }
   ],
-  "manual": [
-    { "slug": "modernfix", "name": "ModernFix", "source": "curseforge", "note": "Aucune version 1.21.11 sur Modrinth : à installer depuis CurseForge" }
-  ]
+  "manual": []
 }

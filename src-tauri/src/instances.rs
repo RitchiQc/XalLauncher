@@ -90,6 +90,13 @@ pub fn create_instance(
     input: InstanceInput,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Instance> {
+    create_instance_in_store(input, &state.store)
+}
+
+pub(crate) fn create_instance_in_store(
+    input: InstanceInput,
+    store: &crate::store::Store,
+) -> Result<Instance> {
     validate(&input)?;
     let loader_version = input
         .loader_version
@@ -120,10 +127,10 @@ pub fn create_instance(
         total_play_seconds: 0,
         perf_profile: None,
     };
-    fs::create_dir_all(state.store.game_dir(&instance.id))?;
-    let mut instances = state.store.instances()?;
+    fs::create_dir_all(store.game_dir(&instance.id))?;
+    let mut instances = store.instances()?;
     instances.push(instance.clone());
-    state.store.save_instances(&instances)?;
+    store.save_instances(&instances)?;
     Ok(instance)
 }
 
@@ -181,10 +188,23 @@ pub fn update_instance(
     Ok(result)
 }
 
+/// Dossiers régénérables ignorés lors d'un clonage d'instance (caches, journaux).
+const CLONE_SKIP_DIRS: &[&str] = &[".voxy", "cache", "logs", "crash-reports", "debug"];
+
 pub(crate) fn clone_instance(
     store: &crate::store::Store,
     id: &str,
     name_suffix: &str,
+) -> Result<Instance> {
+    clone_instance_with_progress(store, id, name_suffix, &|_, _| {})
+}
+
+/// Clone une instance : caches exclus, contrôle d'espace libre, rollback en cas d'échec.
+pub(crate) fn clone_instance_with_progress(
+    store: &crate::store::Store,
+    id: &str,
+    name_suffix: &str,
+    progress: &dyn Fn(u64, u64),
 ) -> Result<Instance> {
     let source = store.instance(id)?;
     let destination_id = uuid::Uuid::new_v4().to_string();
@@ -196,29 +216,143 @@ pub(crate) fn clone_instance(
         total_play_seconds: 0,
         ..source
     };
-    fs::create_dir_all(store.instance_dir(&destination_id))?;
-    if let Some(icon) = destination
-        .icon_file
-        .as_deref()
-        .filter(|name| valid_icon_name(name))
-    {
-        let source_icon = store.instance_dir(id).join(icon);
-        if source_icon.is_file() {
-            fs::copy(source_icon, store.instance_dir(&destination_id).join(icon))?;
+    let destination_dir = store.instance_dir(&destination_id);
+    let source_game = store.game_dir(id);
+    let destination_game = store.game_dir(&destination_id);
+    let result = (|| -> Result<()> {
+        fs::create_dir_all(&destination_dir)?;
+        if let Some(icon) = destination
+            .icon_file
+            .as_deref()
+            .filter(|name| valid_icon_name(name))
+        {
+            let source_icon = store.instance_dir(id).join(icon);
+            if source_icon.is_file() {
+                fs::copy(source_icon, destination_dir.join(icon))?;
+            }
         }
+        let (files, bytes) = tree_usage(&source_game, true);
+        let total = files.max(1);
+        ensure_free_space(&destination_dir, bytes)?;
+        let mut copied = 0u64;
+        progress(0, total);
+        copy_game_tree(&source_game, &destination_game, true, &mut |_| {
+            copied += 1;
+            progress(copied, total);
+        })?;
+        copy_directory(
+            &store.instance_dir(id).join("metadata"),
+            &destination_dir.join("metadata"),
+        )?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&destination_dir);
+        return Err(error);
     }
-    copy_directory(
-        &store.game_dir(id),
-        &store.game_dir(&destination_id),
-    )?;
-    copy_directory(
-        &store.instance_dir(id).join("metadata"),
-        &store.instance_dir(&destination_id).join("metadata"),
-    )?;
     let mut instances = store.instances()?;
     instances.push(destination.clone());
     store.save_instances(&instances)?;
     Ok(destination)
+}
+
+fn skipped_cache(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        CLONE_SKIP_DIRS
+            .iter()
+            .any(|skip| name.eq_ignore_ascii_case(skip))
+    })
+}
+
+/// Nombre de fichiers et taille totale d'une arborescence (caches exclus à la racine).
+fn tree_usage(source: &std::path::Path, skip_caches: bool) -> (u64, u64) {
+    let Ok(entries) = fs::read_dir(source) else {
+        return (0, 0);
+    };
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        if skip_caches && skipped_cache(&entry.file_name()) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                let (child_files, child_bytes) = tree_usage(&entry.path(), false);
+                files += child_files;
+                bytes += child_bytes;
+            }
+            Ok(_) => {
+                files += 1;
+                bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            }
+            Err(_) => {}
+        }
+    }
+    (files, bytes)
+}
+
+fn copy_game_tree(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    skip_caches: bool,
+    on_file: &mut dyn FnMut(&std::path::Path),
+) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    if !source.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if skip_caches && skipped_cache(&entry.file_name()) {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_game_tree(&entry.path(), &target, false, on_file)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+            on_file(&entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn ensure_free_space(destination: &std::path::Path, needed: u64) -> Result<()> {
+    let Some(free) = available_space(destination) else {
+        return Ok(());
+    };
+    if needed > free {
+        return Err(AppError::new(format!(
+            "Espace disque insuffisant : {:.1} Go requis, {:.1} Go libres",
+            needed as f64 / 1_073_741_824.0,
+            free as f64 / 1_073_741_824.0
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn available_space(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_for_caller: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn available_space(_path: &std::path::Path) -> Option<u64> {
+    None
 }
 
 #[tauri::command]
@@ -450,5 +584,26 @@ mod tests {
         assert!(!valid_icon_name("../outside.png"));
         assert!(!valid_icon_name("icon.exe"));
         assert!(!valid_icon_name(""));
+    }
+
+    #[test]
+    fn clone_skips_regenerable_caches() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::at(directory.path().to_path_buf());
+        let instance = super::create_instance_in_store(input(None), &store).unwrap();
+        let game = store.game_dir(&instance.id);
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::write(game.join("mods").join("sodium.jar"), b"jar").unwrap();
+        std::fs::create_dir_all(game.join(".voxy")).unwrap();
+        std::fs::write(game.join(".voxy").join("cache.bin"), b"cache").unwrap();
+        std::fs::create_dir_all(game.join("logs")).unwrap();
+        std::fs::write(game.join("logs").join("latest.log"), b"log").unwrap();
+        let last = std::cell::Cell::new((0u64, 0u64));
+        let clone = super::clone_instance_with_progress(&store, &instance.id, "— copie", &|done, total| last.set((done, total))).unwrap();
+        let cloned = store.game_dir(&clone.id);
+        assert!(cloned.join("mods").join("sodium.jar").is_file());
+        assert!(!cloned.join(".voxy").exists());
+        assert!(!cloned.join("logs").exists());
+        assert_eq!(last.get(), (1, 1));
     }
 }

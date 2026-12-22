@@ -357,6 +357,12 @@ pub(crate) async fn install_modrinth(
             )
         })
         .collect();
+    // La racine est poussée en dernier par `resolve_project_tree` : on compare
+    // les entrées à son identifiant Modrinth réel, pas au slug demandé.
+    let main_id = jobs
+        .last()
+        .map(|job| job.project["id"].as_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
     let total = jobs.len();
     let concurrency = state.store.settings()?.download_concurrency.clamp(1, 32);
     let completed = std::sync::Arc::new(AtomicUsize::new(0));
@@ -406,7 +412,7 @@ pub(crate) async fn install_modrinth(
     }
     entries
         .into_iter()
-        .find(|entry| entry.project_id.as_deref() == Some(project_id.as_str()))
+        .find(|entry| entry.project_id.as_deref() == Some(main_id.as_str()))
         .or(existing)
         .ok_or_else(|| AppError::new("Contenu installé mais introuvable"))
 }

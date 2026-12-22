@@ -110,11 +110,10 @@ struct FabricLoader {
     stable: bool,
 }
 
-#[tauri::command]
-pub async fn list_loader_versions(
+pub(crate) async fn loader_versions(
+    state: &crate::AppState,
     loader: Loader,
-    version_id: String,
-    state: tauri::State<'_, crate::AppState>,
+    version_id: &str,
 ) -> Result<Vec<LoaderVersion>> {
     match loader {
         Loader::Vanilla => Ok(Vec::new()),
@@ -137,10 +136,19 @@ pub async fn list_loader_versions(
                 })
                 .collect())
         }
-        Loader::Forge => forge_versions(&state.client, &version_id).await,
-        Loader::Neoforge => neoforge_versions(&state.client, &version_id).await,
+        Loader::Forge => forge_versions(&state.client, version_id).await,
+        Loader::Neoforge => neoforge_versions(&state.client, version_id).await,
         Loader::Horizon => crate::horizon::list_builds(&state.client, &state.store).await,
     }
+}
+
+#[tauri::command]
+pub async fn list_loader_versions(
+    loader: Loader,
+    version_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<LoaderVersion>> {
+    loader_versions(&state, loader, &version_id).await
 }
 
 async fn forge_versions(

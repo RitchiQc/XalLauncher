@@ -519,18 +519,17 @@ fn slug_token(value: &str) -> String {
         .join("-")
 }
 
-#[tauri::command]
-pub async fn search_curseforge_by_slug(
-    slug: String,
-    project_type: String,
-    state: tauri::State<'_, crate::AppState>,
+async fn search_by_slug(
+    state: &crate::AppState,
+    slug: &str,
+    project_type: &str,
 ) -> Result<Vec<ProjectHit>> {
-    let slug = slug_token(&slug);
+    let slug = slug_token(slug);
     if slug.is_empty() {
         return Ok(Vec::new());
     }
     let key = api_key()?;
-    let class = class_id(&project_type)?;
+    let class = class_id(project_type)?;
     let params = vec![
         ("gameId", GAME_ID.to_string()),
         ("classId", class.to_string()),
@@ -548,8 +547,33 @@ pub async fn search_curseforge_by_slug(
     Ok(response
         .data
         .into_iter()
-        .map(|project| project_hit(project, &project_type))
+        .map(|project| project_hit(project, project_type))
         .collect())
+}
+
+/// Résout un slug CurseForge vers son projet (match exact du slug).
+pub(crate) async fn resolve_slug(
+    state: &crate::AppState,
+    slug: &str,
+    project_type: &str,
+) -> Result<Option<ProjectHit>> {
+    let token = slug_token(slug);
+    if token.is_empty() {
+        return Ok(None);
+    }
+    Ok(search_by_slug(state, &token, project_type)
+        .await?
+        .into_iter()
+        .find(|hit| hit.slug.eq_ignore_ascii_case(&token)))
+}
+
+#[tauri::command]
+pub async fn search_curseforge_by_slug(
+    slug: String,
+    project_type: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<ProjectHit>> {
+    search_by_slug(&state, &slug, &project_type).await
 }
 
 fn numeric_id(value: &str, label: &str) -> Result<u64> {

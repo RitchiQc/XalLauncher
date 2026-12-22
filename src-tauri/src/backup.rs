@@ -7,7 +7,29 @@ use std::io::Write;
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 
-fn add_directory(zip: &mut zip::ZipWriter<fs::File>, source: &Path, prefix: &Path) -> Result<()> {
+fn count_files(source: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(source) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => total += count_files(&entry.path()),
+            Ok(_) => total += 1,
+            Err(_) => {}
+        }
+    }
+    total
+}
+
+fn add_directory(
+    zip: &mut zip::ZipWriter<fs::File>,
+    source: &Path,
+    prefix: &Path,
+    done: &mut u64,
+    total: u64,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<()> {
     if !source.exists() {
         return Ok(());
     }
@@ -15,7 +37,7 @@ fn add_directory(zip: &mut zip::ZipWriter<fs::File>, source: &Path, prefix: &Pat
         let path = entry.path();
         let relative = prefix.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            add_directory(zip, &path, &relative)?;
+            add_directory(zip, &path, &relative, done, total, progress)?;
         } else {
             zip.start_file(
                 relative.to_string_lossy().replace('\\', "/"),
@@ -23,12 +45,24 @@ fn add_directory(zip: &mut zip::ZipWriter<fs::File>, source: &Path, prefix: &Pat
             )?;
             let mut file = fs::File::open(&path)?;
             std::io::copy(&mut file, zip)?;
+            *done += 1;
+            progress(*done, total.max(1));
         }
     }
     Ok(())
 }
 
 pub(crate) fn create_zip(store: &Store, instance_id: &str, name: String) -> Result<BackupEntry> {
+    let mut noop = |_: u64, _: u64| {};
+    create_zip_with_progress(store, instance_id, name, Some(&mut noop))
+}
+
+pub(crate) fn create_zip_with_progress(
+    store: &Store,
+    instance_id: &str,
+    name: String,
+    progress: Option<&mut dyn FnMut(u64, u64)>,
+) -> Result<BackupEntry> {
     let instance = store.instance(instance_id)?;
     let id = uuid::Uuid::new_v4().to_string();
     let directory = store.backups_dir().join(instance_id);
@@ -38,10 +72,22 @@ pub(crate) fn create_zip(store: &Store, instance_id: &str, name: String) -> Resu
     let mut zip = zip::ZipWriter::new(file);
     zip.start_file("instance.json", SimpleFileOptions::default())?;
     zip.write_all(&serde_json::to_vec_pretty(&instance)?)?;
+    let saves = store.game_dir(instance_id).join("saves");
+    let total = count_files(&saves);
+    let mut noop = |_: u64, _: u64| {};
+    let reporter: &mut dyn FnMut(u64, u64) = match progress {
+        Some(reporter) => reporter,
+        None => &mut noop,
+    };
+    let mut done = 0u64;
+    reporter(0, total.max(1));
     add_directory(
         &mut zip,
-        &store.game_dir(instance_id).join("saves"),
+        &saves,
         Path::new("worlds"),
+        &mut done,
+        total,
+        reporter,
     )?;
     zip.finish()?;
     let entry = BackupEntry {
