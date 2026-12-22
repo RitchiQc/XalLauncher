@@ -8,7 +8,8 @@
     {
       "key": "vulkan",
       "label": "Performance (Vulkan)",
-      "description": "Pack performance pour Minecraft 1.21.11 lancé avec le backend Vulkan de XalVulkan (la frame OpenGL du jeu est composée vers Vulkan).",
+      "description": "Pack performance pour Minecraft 1.21.11 en rendu OpenGL natif (Sodium, Lithium…) : aucune composition GL→Vulkan en 1:1, FPS maximaux, Voxy compatible. Pour de l'upscale Vulkan, définissez XALVULKAN_SCALE < 1 (ex. 0.75) dans les arguments JVM de l'instance.",
+      "compose": false,
       "required": [
         { "slug": "fabric-api", "mod_id": "fabric-api", "name": "Fabric API", "version": "0.141.7+1.21.11" },
         { "slug": "sodium", "mod_id": "sodium", "name": "Sodium", "version": "0.8.15+mc1.21.11", "note": "Rendu du terrain (reste sur le chemin OpenGL interne de XalVulkan)" },
@@ -43,7 +44,9 @@
     {
       "key": "vulkan-shaders",
       "label": "Vulkan + Shaders",
-      "description": "Comme Performance (Vulkan) mais avec Iris : les shaderpacks restent rendus par le chemin OpenGL interne de XalVulkan (coût de readback par image).",
+      "description": "Comme Performance (Vulkan) mais avec Iris : la frame OpenGL (shaderpacks compris) est composée vers la swapchain Vulkan de XalVulkan.",
+      "compose": true,
+      "warning": "Composition GL → Vulkan 1:1 + Iris : perte de FPS attendue (environ 30 à 50 % vs OpenGL natif). À réserver aux shaderpacks.",
       "extends": "vulkan",
       "required": [
         { "slug": "iris", "mod_id": "iris", "name": "Iris Shaders", "version": "1.10.8+mc1.21.11", "note": "Reste sur le chemin OpenGL interne : les shaders fonctionnent mais coûtent des FPS" }

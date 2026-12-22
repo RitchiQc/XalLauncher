@@ -48,6 +48,8 @@ function makeInfo(overrides: Partial<PerfBundleInfo> = {}): PerfBundleInfo {
       key: "vulkan",
       label: "Performance (Vulkan)",
       description: "Pack performance",
+      compose: false,
+      warning: "",
       entries: [
         { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "", conflicts: [] },
         { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge", repo: "", conflicts: [] },
@@ -244,5 +246,20 @@ describe("PerfBundlePanel", () => {
     expect(screen.getByText(/Java passé à 25/)).toBeInTheDocument();
     expect(screen.getByText("Versions du pack réparées : Sodium, Sodium Extra")).toBeInTheDocument();
     expect(screen.getByText(/Doublons écartés vers mods-disabled/)).toBeInTheDocument();
+  });
+
+  it("affiche l’avertissement de perte de FPS du profil Vulkan + Shaders", async () => {
+    const base = makeInfo();
+    mocks.perfBundleInfo.mockResolvedValue({
+      ...base,
+      profiles: [
+        ...base.profiles,
+        { key: "vulkan-shaders", label: "Vulkan + Shaders", description: "Avec Iris", compose: true, warning: "Perte de FPS attendue (~30 à 50 %)", entries: [] },
+      ],
+    });
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Vulkan + Shaders" }));
+    expect(await screen.findByText("Perte de FPS attendue (~30 à 50 %)")).toBeInTheDocument();
   });
 });

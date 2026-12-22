@@ -514,28 +514,39 @@ fn server_arguments(server: &str, quick_play: bool) -> Result<Vec<String>> {
     }
 }
 
-/// XalVulkan ne compose la frame OpenGL vers Vulkan que sur demande explicite :
-/// en mode Vulkan sur 1.21.11–26.1, on ajoute le drapeau si le mod est installé
-/// et que l’utilisateur ne l’a pas déjà fixé dans ses arguments JVM.
-pub(crate) fn xalvulkan_compose_flag(
+/// XalVulkan n'active la composition GL → Vulkan que sur demande explicite : en mode
+/// Vulkan sur 1.21.11–26.1, on ajoute `-Dxalvulkan.compose=true` et
+/// `-Dxalvulkan.compose.force=true` (composition 1:1 forcée, ex. profil « Vulkan +
+/// Shaders ») si le mod est installé et que l’utilisateur ne les a pas déjà fixés.
+pub(crate) fn xalvulkan_compose_flags(
     version_id: &str,
     mode: crate::models::GraphicsMode,
     game_dir: &Path,
     jvm: &[String],
-) -> Option<String> {
+) -> Vec<String> {
     if mode != crate::models::GraphicsMode::Vulkan || crate::graphics::supports_vulkan(version_id) {
-        return None;
-    }
-    if jvm
-        .iter()
-        .any(|argument| argument.starts_with("-Dxalvulkan.compose="))
-    {
-        return None;
+        return Vec::new();
     }
     let installed = crate::graphics::read_mods(game_dir)
         .iter()
         .any(|module| module.id == "xalvulkan");
-    installed.then(|| "-Dxalvulkan.compose=true".to_string())
+    if !installed {
+        return Vec::new();
+    }
+    let mut flags = Vec::new();
+    if !jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dxalvulkan.compose="))
+    {
+        flags.push("-Dxalvulkan.compose=true".to_string());
+    }
+    if !jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dxalvulkan.compose.force="))
+    {
+        flags.push("-Dxalvulkan.compose.force=true".to_string());
+    }
+    flags
 }
 
 /// Pile native accordée à LWJGL (Kio) : le défaut de 64 Kio déborde pendant la
@@ -746,14 +757,13 @@ pub async fn launch_instance(
             .map_err(|error| AppError::new(format!("Arguments JVM invalides : {error}")))?;
         jvm.extend(custom);
     }
-    if let Some(flag) = xalvulkan_compose_flag(
+    let compose_flags = xalvulkan_compose_flags(
         &instance.version_id,
         instance.graphics_mode,
         &game_dir,
         &jvm,
-    ) {
-        jvm.push(flag);
-    }
+    );
+    jvm.extend(compose_flags);
     if let Some(flag) = lwjgl_stack_flag(
         &instance.version_id,
         instance.graphics_mode,
@@ -1257,7 +1267,7 @@ pub async fn read_instance_log(
 mod tests {
     use super::{
         ignore_game_jar, lwjgl_stack_flag, needs_discord_hint, quick_play_supported, rules_allow,
-        server_arguments, substitute, validate_artifact_path, xalvulkan_compose_flag,
+        server_arguments, substitute, validate_artifact_path, xalvulkan_compose_flags,
         DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
     };
     use crate::models::GraphicsMode;
@@ -1385,27 +1395,27 @@ mod tests {
         zip.finish().unwrap();
 
         assert_eq!(
-            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &[])
-                .as_deref(),
-            Some("-Dxalvulkan.compose=true")
+            xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, directory.path(), &[]),
+            vec![
+                "-Dxalvulkan.compose=true".to_string(),
+                "-Dxalvulkan.compose.force=true".to_string()
+            ]
         );
-        assert_eq!(
-            xalvulkan_compose_flag("1.21.11", GraphicsMode::Auto, directory.path(), &[]),
-            None
+        assert!(
+            xalvulkan_compose_flags("1.21.11", GraphicsMode::Auto, directory.path(), &[])
+                .is_empty()
         );
         let fixed = vec!["-Dxalvulkan.compose=false".to_string()];
         assert_eq!(
-            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed),
-            None
+            xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed),
+            vec!["-Dxalvulkan.compose.force=true".to_string()]
         );
-        assert_eq!(
-            xalvulkan_compose_flag("26.2", GraphicsMode::Vulkan, directory.path(), &[]),
-            None
+        assert!(
+            xalvulkan_compose_flags("26.2", GraphicsMode::Vulkan, directory.path(), &[]).is_empty()
         );
         let empty = tempfile::tempdir().unwrap();
-        assert_eq!(
-            xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]),
-            None
+        assert!(
+            xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]).is_empty()
         );
     }
 

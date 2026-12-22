@@ -45,6 +45,12 @@ struct Profile {
     description: String,
     #[serde(default)]
     extends: Option<String>,
+    /// Composition GL → Vulkan 1:1 demandée par ce profil (`false` = rendu OpenGL natif).
+    #[serde(default)]
+    compose: bool,
+    /// Avertissement affiché pour ce profil (ex. perte de FPS attendue).
+    #[serde(default)]
+    warning: String,
     #[serde(default)]
     required: Vec<Entry>,
     #[serde(default)]
@@ -138,6 +144,8 @@ pub struct ProfileInfo {
     key: String,
     label: String,
     description: String,
+    compose: bool,
+    warning: String,
     entries: Vec<BundleEntry>,
 }
 
@@ -457,6 +465,15 @@ fn supports(bundle: &Bundle, instance: &crate::models::Instance) -> bool {
             .any(|version| version == &instance.version_id)
 }
 
+/// Composition GL → Vulkan 1:1 du profil (`false` par défaut : rendu OpenGL natif).
+fn profile_compose(bundle: &Bundle, key: &str) -> bool {
+    bundle
+        .profiles
+        .iter()
+        .find(|profile| profile.key == key)
+        .is_some_and(|profile| profile.compose)
+}
+
 fn emit_progress(app: &AppHandle, label: &str, current: u64, total: u64) {
     let _ = app.emit(
         "download-progress",
@@ -684,6 +701,8 @@ pub fn perf_bundle_info(
                 key: profile.key.clone(),
                 label: profile.label.clone(),
                 description: profile.description.clone(),
+                compose: profile.compose,
+                warning: profile.warning.clone(),
                 entries: build_entries(&flat, Some(&index)),
             }
         })
@@ -784,6 +803,8 @@ pub fn perf_bundle_catalog(state: tauri::State<'_, crate::AppState>) -> Result<B
                 key: profile.key.clone(),
                 label: profile.label.clone(),
                 description: profile.description.clone(),
+                compose: profile.compose,
+                warning: profile.warning.clone(),
                 entries: build_entries(&flat, None),
             }
         })
@@ -1767,13 +1788,14 @@ pub async fn convert_instance_to_perf(
     let selected_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
     if apply_settings {
         instance.modules.performance = true;
-        let xalvulkan = report
-            .local_copied
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case("XalVulkan"));
-        if graphics::supports_vulkan(&instance.version_id) || xalvulkan {
-            instance.graphics_mode = GraphicsMode::Vulkan;
-        }
+        // Le profil pilote le mode graphique : composition GL → Vulkan (1:1) uniquement
+        // pour « Vulkan + Shaders » ; « Performance (Vulkan) » reste en OpenGL natif
+        // (aucun coût de copie, FPS maximaux, Voxy compatible).
+        instance.graphics_mode = if profile_compose(&bundle, &profile) {
+            GraphicsMode::Vulkan
+        } else {
+            GraphicsMode::OpenGl
+        };
         instance.perf_profile = Some(profile.clone());
     }
     instance.perf_optional = selected_optional;
@@ -1889,13 +1911,11 @@ pub async fn create_perf_instance(
     instance.perf_profile = Some(profile.clone());
     instance.perf_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
     instance.perf_experimental = experimental;
-    let xalvulkan = report
-        .local_copied
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case("XalVulkan"));
-    if graphics::supports_vulkan(&instance.version_id) || xalvulkan {
-        instance.graphics_mode = GraphicsMode::Vulkan;
-    }
+    instance.graphics_mode = if profile_compose(&bundle, &profile) {
+        GraphicsMode::Vulkan
+    } else {
+        GraphicsMode::OpenGl
+    };
     let mut instances = state.store.instances()?;
     if let Some(existing) = instances.iter_mut().find(|item| item.id == instance.id) {
         *existing = instance.clone();
@@ -1957,9 +1977,9 @@ mod tests {
         breaks_conflicts, bundle, check_requirements, cleanup_disabled_duplicates,
         dedupe_pack_jars, disable_conflicting_entries, disable_jars, excluded_jar_files,
         filter_excluded, find_local_jar, flatten, is_installed, jar_requirements, local_dir,
-        matches_local_jar, pack_mod_ids, pinned_mods, requirement_bound, sanitize_optional,
-        select_entries, selection_overrides, version_at_least, version_matches, version_parts,
-        Entry, PackRequirements,
+        matches_local_jar, pack_mod_ids, pinned_mods, profile_compose, requirement_bound,
+        sanitize_optional, select_entries, selection_overrides, version_at_least, version_matches,
+        version_parts, Entry, PackRequirements,
     };
 
     fn test_instance(
@@ -2529,5 +2549,19 @@ mod tests {
             .join("mods-disabled")
             .join("sodium-fabric-0.8.14+mc1.21.11.jar")
             .is_file());
+    }
+
+    #[test]
+    fn profile_compose_drives_vulkan_presentation() {
+        let bundle = bundle().unwrap();
+        assert!(!profile_compose(&bundle, "vulkan"));
+        assert!(profile_compose(&bundle, "vulkan-shaders"));
+        assert!(!profile_compose(&bundle, "inconnu"));
+        let shaders = bundle
+            .profiles
+            .iter()
+            .find(|profile| profile.key == "vulkan-shaders")
+            .unwrap();
+        assert!(!shaders.warning.is_empty());
     }
 }

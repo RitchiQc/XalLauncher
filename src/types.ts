@@ -528,6 +528,8 @@ export interface PerfBundleProfile {
   key: string;
   label: string;
   description: string;
+  compose: boolean;
+  warning: string;
   entries: PerfBundleEntry[];
 }
 

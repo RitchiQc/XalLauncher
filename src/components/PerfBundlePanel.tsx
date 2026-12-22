@@ -180,6 +180,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         >{item.label}</Button>)}
       </div>
       {current ? <p className="muted">{current.description}</p> : null}
+      {current?.warning ? <p className="module-warning">{current.warning}</p> : null}
       {!info.loaderOk && info.minLoader ? <p className="module-warning">{t("perf.loaderRequired", { required: info.minLoader, current: info.loaderVersion ?? "—" })}</p> : null}
       {!info.javaOk ? <p className="module-warning">{t("perf.javaRequired", { required: info.requiredJava })}</p> : null}
       {needsCurseforge ? <p className="module-warning">{t("perf.needCurseforgeKey")}</p> : null}
