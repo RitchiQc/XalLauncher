@@ -26,7 +26,7 @@
         { "slug": "modernfix", "mod_id": "modernfix", "name": "ModernFix", "provider": "curseforge", "note": "Optimisations du chargement et du démarrage (CurseForge)" }
       ],
       "optional": [
-        { "slug": "cull-fewer-leaves", "mod_id": "cullfewerleaves", "name": "Cull Fewer Leaves", "version": "1.1.2+1.21.11" },
+        { "slug": "cull-fewer-leaves", "mod_id": "cull-fewer-leaves", "name": "Cull Fewer Leaves", "version": "1.1.2+1.21.11" },
         { "slug": "moreculling", "mod_id": "moreculling", "name": "More Culling", "version": "1.6.2" },
         { "slug": "debugify", "mod_id": "debugify", "name": "Debugify", "version": "1.21.11+1.2", "note": "Corrige des bugs vanilla" },
         { "slug": "threadtweak", "mod_id": "threadtweak", "name": "ThreadTweak", "version": "0.1.8+mc1.21.11" },
@@ -49,8 +49,8 @@
     }
   ],
   "local": [
-    { "id": "xalvulkan", "name": "XalVulkan", "file": "xalvulkan", "note": "Backend Vulkan pour 1.21.11 → 26.1 (obligatoire pour Vulkan sur 1.21.11)" },
-    { "id": "xaloptimizer", "name": "XalOptimizer", "file": "xaloptimizer", "note": "f3Cache, textWidthCache, dynamicFps, quickPackLoad" }
+    { "id": "xalvulkan", "name": "XalVulkan", "file": "xalvulkan", "repo": "RitchiQc/XalVulkan", "note": "Backend Vulkan pour 1.21.11 → 26.1 (téléchargé depuis GitHub Releases)" },
+    { "id": "xaloptimizer", "name": "XalOptimizer", "file": "xaloptimizer", "repo": "RitchiQc/XalOptimizer", "note": "f3Cache, textWidthCache, dynamicFps, quickPackLoad (téléchargé depuis GitHub Releases)" }
   ],
   "manual": []
 }

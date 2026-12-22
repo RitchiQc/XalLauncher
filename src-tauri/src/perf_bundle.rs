@@ -4,14 +4,16 @@
 //! (`vulkan`, `vulkan-shaders`) et les mods Modrinth à installer, plus les jars
 //! locaux Xaltar (XalVulkan, XalOptimizer) à copier depuis `<stockage>/local-mods/<version>/`.
 
+use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
+use crate::github;
 use crate::graphics;
 use crate::models::{GraphicsMode, Instance, InstanceInput, Loader, ProgressEvent};
 use crate::providers::{curseforge, modrinth};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 const BUNDLE_JSON: &str = include_str!("../../perf-bundle.json");
@@ -52,7 +54,8 @@ struct Profile {
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     slug: String,
-    #[serde(default)]
+    /// Identifiant fabric du mod (`mod_id` dans le manifeste, `modId` en JSON).
+    #[serde(default, alias = "mod_id")]
     mod_id: String,
     name: String,
     #[serde(default)]
@@ -80,6 +83,9 @@ pub struct LocalMod {
     name: String,
     #[serde(default)]
     file: String,
+    /// Dépôt GitHub (`propriétaire/nom`) d'où télécharger le jar.
+    #[serde(default)]
+    repo: String,
     #[serde(default)]
     note: String,
 }
@@ -105,6 +111,8 @@ pub struct BundleEntry {
     group: String,
     installed: bool,
     provider: String,
+    /// Dépôt GitHub source pour les jars locaux (vide pour les mods).
+    repo: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -285,26 +293,105 @@ fn installed_index(game_dir: &Path) -> (HashSet<String>, Vec<String>) {
     (ids, files)
 }
 
+/// Minuscules sans séparateurs : `Cull-Fewer_Leaves` → `cullfewerleaves`.
+fn compact(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
 fn is_installed(entry: &Entry, ids: &HashSet<String>, files: &[String]) -> bool {
     if !entry.mod_id.is_empty() && ids.contains(&entry.mod_id.to_ascii_lowercase()) {
         return true;
     }
-    let compact = entry
-        .slug
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    files.iter().any(|file| file.contains(&compact))
+    let compact_slug = compact(&entry.slug);
+    if compact_slug.is_empty() {
+        return false;
+    }
+    files
+        .iter()
+        .any(|file| compact(file).contains(&compact_slug) || file.contains(&compact_slug))
+}
+
+/// Préfixe de fichier d'un jar local (`xalvulkan`, `xaloptimizer`).
+fn local_prefix(module: &LocalMod) -> String {
+    if module.file.is_empty() {
+        module.id.to_ascii_lowercase()
+    } else {
+        module.file.to_ascii_lowercase()
+    }
 }
 
 fn local_installed(local: &LocalMod, files: &[String]) -> bool {
-    let prefix = if local.file.is_empty() {
-        local.id.to_ascii_lowercase()
-    } else {
-        local.file.to_ascii_lowercase()
-    };
-    files.iter().any(|file| file.starts_with(&prefix))
+    let prefix = local_prefix(local);
+    files
+        .iter()
+        .any(|file| file.starts_with(&prefix) && file.ends_with(".jar"))
+}
+
+/// Versions Minecraft acceptées par un jar local : `1.21.11`, et `26.1` pour `26.1.x`.
+fn local_targets(version_id: &str) -> Vec<String> {
+    let mut targets = vec![version_id.to_string()];
+    let parts: Vec<&str> = version_id.split('.').collect();
+    if parts.len() == 3 && parts[0].parse::<u32>().map(|major| major >= 26).unwrap_or(false) {
+        targets.push(format!("{}.{}", parts[0], parts[1]));
+    }
+    targets
+}
+
+/// `true` pour `xalvulkan-0.11.1+1.21.11.jar` (hors sources/dev/javadoc).
+fn matches_local_jar(name: &str, prefix: &str, version_id: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.starts_with(prefix) || !lower.ends_with(".jar") {
+        return false;
+    }
+    if ["-sources.jar", "-dev.jar", "-javadoc.jar"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+    {
+        return false;
+    }
+    local_targets(version_id)
+        .iter()
+        .any(|target| lower.ends_with(&format!("+{}.jar", target.to_ascii_lowercase())))
+}
+
+fn jar_version_key(name: &str, prefix: &str) -> Vec<u64> {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_prefix(prefix).unwrap_or(&lower);
+    let rest = rest.trim_start_matches('-');
+    let main = rest.split('+').next().unwrap_or(rest).trim_end_matches(".jar");
+    main.split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// Jar le plus récent correspondant au préfixe et à la version Minecraft.
+fn find_local_jar(dir: &Path, prefix: &str, version_id: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<(Vec<u64>, PathBuf)> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .map(|name| matches_local_jar(&name.to_string_lossy(), prefix, version_id))
+                .unwrap_or(false)
+        })
+        .map(|path| {
+            let key = jar_version_key(&path.file_name().unwrap_or_default().to_string_lossy(), prefix);
+            (key, path)
+        })
+        .collect();
+    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    candidates.into_iter().next().map(|(_, path)| path)
 }
 
 fn local_dir(root: &Path, version_id: &str) -> String {
@@ -330,6 +417,7 @@ fn build_entries(flat: &Flat, index: Option<&(HashSet<String>, Vec<String>)>) ->
                 group: group.to_string(),
                 installed: index.is_some_and(|(ids, files)| is_installed(entry, ids, files)),
                 provider: entry.provider.clone(),
+                repo: String::new(),
             });
         }
     }
@@ -367,6 +455,7 @@ pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) ->
             group: "local".to_string(),
             installed: local_installed(module, &files),
             provider: "local".to_string(),
+            repo: module.repo.clone(),
         })
         .collect();
     let local_dir = local_dir(state.store.root(), &instance.version_id);
@@ -443,43 +532,246 @@ async fn install_entry(
     curseforge::install_curseforge(hit.project_id, id.to_string(), None, app.clone(), state).await
 }
 
+/// Copie un jar local dans `mods/` en retirant les versions précédentes du même mod.
 fn copy_local(module: &LocalMod, source: &Path, mods_dir: &Path, report: &mut InstallReport) {
-    let prefix = if module.file.is_empty() {
-        module.id.to_ascii_lowercase()
-    } else {
-        module.file.to_ascii_lowercase()
-    };
-    let found = fs::read_dir(source).ok().and_then(|entries| {
-        entries
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| {
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                name.starts_with(&prefix)
-                    && path
-                        .extension()
-                        .map(|extension| extension.eq_ignore_ascii_case("jar"))
-                        .unwrap_or(false)
-            })
-    });
-    let Some(path) = found else {
-        report.local_missing.push(module.name.clone());
-        return;
-    };
+    let prefix = local_prefix(module);
     if fs::create_dir_all(mods_dir).is_err() {
         report.local_missing.push(module.name.clone());
         return;
     }
-    let Some(file_name) = path.file_name().map(|name| name.to_os_string()) else {
+    let Some(file_name) = source.file_name().map(|name| name.to_os_string()) else {
         report.local_missing.push(module.name.clone());
         return;
     };
-    match fs::copy(&path, mods_dir.join(file_name)) {
+    let new_name = file_name.to_string_lossy().to_ascii_lowercase();
+    if let Ok(entries) = fs::read_dir(mods_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with(&prefix) && name.ends_with(".jar") && name != new_name {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    match fs::copy(source, mods_dir.join(file_name)) {
         Ok(_) => report.local_copied.push(module.name.clone()),
         Err(_) => report.local_missing.push(module.name.clone()),
+    }
+}
+
+async fn release_checksum(
+    state: &crate::AppState,
+    release: &github::Release,
+    file_name: &str,
+) -> Option<Checksum> {
+    let sums = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case("SHA256SUMS"))?;
+    let text = github::asset_text(&state.client, &sums.url).await.ok()?;
+    github::checksum_from_sums(&text, file_name).map(Checksum::Sha256)
+}
+
+fn jar_in_archive(archive: &Path, prefix: &str, version_id: &str) -> Result<String> {
+    let file = fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    (0..zip.len())
+        .find_map(|index| {
+            let entry = zip.by_index(index).ok()?;
+            let name = Path::new(entry.name().ok()?.as_ref())
+                .file_name()?
+                .to_string_lossy()
+                .to_string();
+            matches_local_jar(&name, prefix, version_id).then_some(name)
+        })
+        .ok_or_else(|| {
+            AppError::new(format!(
+                "Aucun jar pour Minecraft {version_id} dans {}",
+                archive.display()
+            ))
+        })
+}
+
+fn extract_archive_entry(archive: &Path, file_name: &str, destination: &Path) -> Result<()> {
+    let file = fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(file)?;
+    for index in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(index) else {
+            continue;
+        };
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let matches = Path::new(name.as_ref())
+            .file_name()
+            .map(|name| name.to_string_lossy() == file_name)
+            .unwrap_or(false);
+        if !matches {
+            continue;
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if destination.exists() {
+            let _ = fs::remove_file(destination);
+        }
+        let mut output = fs::File::create(destination)?;
+        std::io::copy(&mut entry, &mut output)?;
+        return Ok(());
+    }
+    Err(AppError::new(format!(
+        "Jar {file_name} absent de {}",
+        archive.display()
+    )))
+}
+
+fn validate_local_jar(path: &Path, expected_id: &str, file_name: &str) -> Result<()> {
+    let declared = graphics::read_jar_mods(path)
+        .into_iter()
+        .any(|module| module.id.eq_ignore_ascii_case(expected_id));
+    if declared {
+        return Ok(());
+    }
+    let _ = fs::remove_file(path);
+    Err(AppError::new(format!(
+        "{file_name} ne déclare pas le mod {expected_id}"
+    )))
+}
+
+/// Télécharge le jar du mod local depuis la dernière release GitHub qui le fournit
+/// (asset jar direct, sinon jar extrait de l'archive zip de la release).
+async fn github_local_jar(
+    state: &crate::AppState,
+    module: &LocalMod,
+    prefix: &str,
+    version_id: &str,
+    cache_dir: &Path,
+    app: &AppHandle,
+) -> Result<PathBuf> {
+    let releases = github::releases(&state.client, &module.repo, 10).await?;
+    if releases.is_empty() {
+        return Err(AppError::new(format!(
+            "Aucune release GitHub publiée pour {}",
+            module.repo
+        )));
+    }
+    let mut ordered: Vec<&github::Release> =
+        releases.iter().filter(|item| !item.prerelease).collect();
+    ordered.extend(releases.iter().filter(|item| item.prerelease));
+    let label = format!("Téléchargement de {} (GitHub)", module.name);
+    for release in ordered {
+        if let Some(asset) = release
+            .assets
+            .iter()
+            .find(|asset| matches_local_jar(&asset.name, prefix, version_id))
+        {
+            let destination = cache_dir.join(&asset.name);
+            let checksum = release_checksum(state, release, &asset.name).await;
+            download_file_with_checksum(
+                &state.client,
+                &asset.url,
+                &destination,
+                checksum.as_ref(),
+                Some(app),
+                "perf",
+                &label,
+            )
+            .await?;
+            validate_local_jar(&destination, &module.id, &asset.name)?;
+            return Ok(destination);
+        }
+        if let Some(asset) = release.assets.iter().find(|asset| {
+            let name = asset.name.to_ascii_lowercase();
+            name.starts_with(prefix) && name.ends_with(".zip")
+        }) {
+            let archive = state
+                .store
+                .root()
+                .join("cache")
+                .join("github")
+                .join(asset.name.replace(['/', '\\'], "_"));
+            let checksum = release_checksum(state, release, &asset.name).await;
+            download_file_with_checksum(
+                &state.client,
+                &asset.url,
+                &archive,
+                checksum.as_ref(),
+                Some(app),
+                "perf",
+                &label,
+            )
+            .await?;
+            let jar_name = jar_in_archive(&archive, prefix, version_id)?;
+            let destination = cache_dir.join(&jar_name);
+            extract_archive_entry(&archive, &jar_name, &destination)?;
+            validate_local_jar(&destination, &module.id, &jar_name)?;
+            return Ok(destination);
+        }
+    }
+    Err(AppError::new(format!(
+        "Aucune release de {} ne fournit de jar pour Minecraft {version_id}",
+        module.repo
+    )))
+}
+
+/// Jar local prêt à copier : cache `<stockage>/local-mods/<version>/` ou GitHub Releases.
+async fn ensure_local_jar(
+    state: &crate::AppState,
+    module: &LocalMod,
+    version_id: &str,
+    app: &AppHandle,
+) -> Result<PathBuf> {
+    let prefix = local_prefix(module);
+    let cache_dir = state.store.root().join("local-mods").join(version_id);
+    let _ = fs::create_dir_all(&cache_dir);
+    if module.repo.trim().is_empty() {
+        return find_local_jar(&cache_dir, &prefix, version_id).ok_or_else(|| {
+            AppError::new(format!(
+                "{} : déposez le jar dans {}",
+                module.name,
+                cache_dir.display()
+            ))
+        });
+    }
+    match github_local_jar(state, module, &prefix, version_id, &cache_dir, app).await {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            tracing::warn!("{} : GitHub indisponible ({error})", module.name);
+            find_local_jar(&cache_dir, &prefix, version_id).ok_or(error)
+        }
+    }
+}
+
+/// Retire de `mods-disabled/` les doublons d'un mod désormais installé dans `mods/`.
+fn cleanup_disabled_duplicates(game_dir: &Path) {
+    let disabled = game_dir.join("mods-disabled");
+    if !disabled.is_dir() {
+        return;
+    }
+    let installed: HashSet<String> = graphics::read_mods(game_dir)
+        .into_iter()
+        .map(|module| module.id.to_ascii_lowercase())
+        .collect();
+    if installed.is_empty() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&disabled) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_jar = path
+            .extension()
+            .map(|extension| extension.eq_ignore_ascii_case("jar"))
+            .unwrap_or(false);
+        if !is_jar {
+            continue;
+        }
+        if graphics::read_jar_mods(&path)
+            .iter()
+            .any(|module| installed.contains(&module.id.to_ascii_lowercase()))
+        {
+            let _ = fs::remove_file(&path);
+        }
     }
 }
 
@@ -529,20 +821,22 @@ async fn install_profile(
     }
 
     let game_dir = state.store.game_dir(id);
-    let source = state
-        .store
-        .root()
-        .join("local-mods")
-        .join(&instance.version_id);
     let mods_dir = game_dir.join("mods");
     let local_total = bundle.local.len() as u64;
-    emit_progress(&app, "Copie des jars locaux", 0, local_total.max(1));
+    emit_progress(&app, "Jars locaux (GitHub Releases)", 0, local_total.max(1));
     let mut local_done = 0u64;
     for module in &bundle.local {
-        copy_local(module, &source, &mods_dir, &mut report);
+        match ensure_local_jar(state, module, &instance.version_id, &app).await {
+            Ok(path) => copy_local(module, &path, &mods_dir, &mut report),
+            Err(error) => {
+                tracing::warn!("Jar local {} indisponible : {error}", module.name);
+                report.local_missing.push(module.name.clone());
+            }
+        }
         local_done += 1;
-        emit_progress(&app, "Copie des jars locaux", local_done, local_total.max(1));
+        emit_progress(&app, "Jars locaux (GitHub Releases)", local_done, local_total.max(1));
     }
+    cleanup_disabled_duplicates(&game_dir);
 
     Ok(report)
 }
@@ -826,8 +1120,8 @@ pub fn open_perf_local_dir(id: String, state: tauri::State<'_, crate::AppState>)
 #[cfg(test)]
 mod tests {
     use super::{
-        bundle, disable_jars, excluded_jar_files, filter_excluded, flatten, is_installed, local_dir,
-        pack_mod_ids, Entry,
+        bundle, cleanup_disabled_duplicates, disable_jars, excluded_jar_files, filter_excluded,
+        find_local_jar, flatten, is_installed, local_dir, matches_local_jar, pack_mod_ids, Entry,
     };
 
     #[test]
@@ -905,6 +1199,128 @@ mod tests {
             &empty,
             &["sodium-fabric-0.8.15+mc1.21.11.jar".to_string()]
         ));
+    }
+
+    #[test]
+    fn matches_mods_whose_id_uses_separators() {
+        // Le jar déclare `cull-fewer-leaves`, le slug est `cull-fewer-leaves`.
+        let entry = Entry {
+            slug: "cull-fewer-leaves".into(),
+            mod_id: "cull-fewer-leaves".into(),
+            name: "Cull Fewer Leaves".into(),
+            version: String::new(),
+            note: String::new(),
+            provider: "modrinth".into(),
+        };
+        let empty = std::collections::HashSet::new();
+        assert!(is_installed(
+            &entry,
+            &empty,
+            &["cull-fewer-leaves-1.1.2+1.21.11-fabric.jar".to_string()]
+        ));
+        // Ancien manifeste (`cullfewerleaves`) : le repli par nom de fichier doit encore matcher.
+        let legacy = Entry {
+            mod_id: "cullfewerleaves".into(),
+            ..entry.clone()
+        };
+        assert!(is_installed(
+            &legacy,
+            &empty,
+            &["cull-fewer-leaves-1.1.2+1.21.11-fabric.jar".to_string()]
+        ));
+    }
+
+    #[test]
+    fn manifest_mod_ids_are_lowercase_and_unambiguous() {
+        let bundle = bundle().unwrap();
+        let cull = flatten(&bundle, "vulkan")
+            .unwrap()
+            .optional
+            .into_iter()
+            .find(|entry| entry.slug == "cull-fewer-leaves")
+            .expect("Cull Fewer Leaves doit être optionnel");
+        assert_eq!(cull.mod_id, "cull-fewer-leaves");
+        for entry in bundle.local {
+            assert!(!entry.repo.trim().is_empty(), "{} doit avoir un dépôt GitHub", entry.name);
+        }
+    }
+
+    #[test]
+    fn matches_local_jar_names_for_the_game_version() {
+        assert!(matches_local_jar(
+            "xalvulkan-0.11.1+1.21.11.jar",
+            "xalvulkan",
+            "1.21.11"
+        ));
+        assert!(!matches_local_jar(
+            "xalvulkan-0.11.1+1.21.11-sources.jar",
+            "xalvulkan",
+            "1.21.11"
+        ));
+        assert!(!matches_local_jar(
+            "xalvulkan-0.11.1+26.1.jar",
+            "xalvulkan",
+            "1.21.11"
+        ));
+        assert!(matches_local_jar(
+            "xalvulkan-0.11.1+26.1.jar",
+            "xalvulkan",
+            "26.1.1"
+        ));
+        assert!(!matches_local_jar(
+            "xalvulkan-0.11.1+26.2.jar",
+            "xalvulkan",
+            "26.1"
+        ));
+    }
+
+    #[test]
+    fn finds_newest_local_jar_and_ignores_other_versions() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in [
+            "xalvulkan-0.9.0+1.21.11.jar",
+            "xalvulkan-0.11.1+1.21.11.jar",
+            "xalvulkan-0.10.0+1.21.11.jar",
+            "xalvulkan-0.12.0+1.21.11-sources.jar",
+            "xalvulkan-0.12.0+1.21.11-dev.jar",
+            "xalvulkan-0.12.0+26.1.jar",
+            "xaloptimizer-0.3.0+1.21.11.jar",
+        ] {
+            std::fs::write(directory.path().join(name), b"jar").unwrap();
+        }
+        let found = find_local_jar(directory.path(), "xalvulkan", "1.21.11")
+            .expect("un jar XalVulkan 1.21.11 doit être trouvé");
+        assert_eq!(
+            found.file_name().unwrap().to_string_lossy(),
+            "xalvulkan-0.11.1+1.21.11.jar"
+        );
+    }
+
+    #[test]
+    fn removes_disabled_duplicates_already_installed() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let game_dir = directory.path().join("game");
+        let mods_dir = game_dir.join("mods");
+        let disabled_dir = game_dir.join("mods-disabled");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        let write_jar = |path: &std::path::Path, id: &str| {
+            let writer = std::fs::File::create(path).unwrap();
+            let mut zip = zip::ZipWriter::new(writer);
+            zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1.0"}}"#).as_bytes())
+                .unwrap();
+            zip.finish().unwrap();
+        };
+        write_jar(&mods_dir.join("sodium-fabric-0.8.15.jar"), "sodium");
+        write_jar(&disabled_dir.join("sodium-fabric-0.8.15.jar"), "sodium");
+        write_jar(&disabled_dir.join("voxy-0.4.0.jar"), "voxy");
+
+        cleanup_disabled_duplicates(&game_dir);
+        assert!(!disabled_dir.join("sodium-fabric-0.8.15.jar").exists());
+        assert!(disabled_dir.join("voxy-0.4.0.jar").exists());
     }
 
     #[test]

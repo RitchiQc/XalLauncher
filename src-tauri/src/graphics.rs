@@ -408,6 +408,17 @@ pub fn read_mod_jars(game_dir: &Path) -> Vec<InstalledJar> {
     jars
 }
 
+/// Mods déclarés par un jar isolé (hors dossier `mods/`, ex. `mods-disabled/`).
+pub fn read_jar_mods(path: &Path) -> Vec<InstalledMod> {
+    let Ok(file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    jar_mods(&mut archive)
+}
+
 pub fn read_mods(game_dir: &Path) -> Vec<InstalledMod> {
     read_mod_jars(game_dir)
         .into_iter()

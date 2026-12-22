@@ -489,6 +489,7 @@ export interface PerfBundleEntry {
   group: "required" | "optional" | "experimental" | "local";
   installed: boolean;
   provider: string;
+  repo: string;
 }
 
 export interface PerfBundleProfile {

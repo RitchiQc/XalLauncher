@@ -17,6 +17,7 @@ function Group({ title, entries, t }: { title: string; entries: PerfBundleEntry[
       {entries.map((entry) => <li key={entry.slug}>
         <span className="perf-entry-name">{entry.name}{entry.version ? <small>{entry.version}</small> : null}
           {entry.provider === "curseforge" ? <span className="perf-provider">{t("perf.providerCurseforge")}</span> : null}
+          {entry.repo ? <span className="perf-provider">{t("perf.providerGithub", { repo: entry.repo })}</span> : null}
         </span>
         <span className={entry.installed ? "perf-badge ok" : "perf-badge"}>{entry.installed ? t("perf.installed") : t("perf.missing")}</span>
         {entry.note ? <span className="perf-entry-note">{entry.note}</span> : null}
@@ -159,7 +160,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
       </div>
       {info.manual.length ? <Group
         title={t("perf.manual")}
-        entries={info.manual.map((item) => ({ slug: item.slug, name: item.name, version: "", note: item.note, group: "local" as const, installed: false, provider: item.source }))}
+        entries={info.manual.map((item) => ({ slug: item.slug, name: item.name, version: "", note: item.note, group: "local" as const, installed: false, provider: item.source, repo: "" }))}
         t={t}
       /> : null}
       <ExcludedGroup title={t("perf.excluded")} excluded={info.excluded} t={t} />

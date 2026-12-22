@@ -10,6 +10,7 @@ mod discord_conflicts;
 mod download;
 mod error;
 mod gc_scan;
+mod github;
 mod graphics;
 mod hang;
 mod hardware;

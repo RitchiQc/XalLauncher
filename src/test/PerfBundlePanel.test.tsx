@@ -47,12 +47,14 @@ function makeInfo(overrides: Partial<PerfBundleInfo> = {}): PerfBundleInfo {
       label: "Performance (Vulkan)",
       description: "Pack performance",
       entries: [
-        { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth" },
-        { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge" },
-        { slug: "debugify", name: "Debugify", version: "1.2", note: "", group: "optional", installed: false, provider: "modrinth" },
+        { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "" },
+        { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge", repo: "" },
+        { slug: "debugify", name: "Debugify", version: "1.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "" },
       ],
     }],
-    local: [],
+    local: [
+      { slug: "xalvulkan", name: "XalVulkan", version: "", note: "Backend Vulkan", group: "local", installed: false, provider: "local", repo: "RitchiQc/XalVulkan" },
+    ],
     manual: [],
     localDir: "D:/data/local-mods/1.21.11",
     excluded: [],
@@ -86,13 +88,14 @@ describe("PerfBundlePanel", () => {
     mocks.listen.mockResolvedValue(() => undefined);
   });
 
-  it("affiche les badges Installé/Absent et le fournisseur CurseForge", async () => {
+  it("affiche les badges Installé/Absent, les fournisseurs CurseForge et GitHub", async () => {
     render(<PerfBundlePanel instanceId="instance-1" />);
 
     expect(await screen.findByText("Sodium")).toBeInTheDocument();
     expect(screen.getByText("Installé")).toHaveClass("perf-badge", "ok");
-    expect(screen.getByText("Absent")).toHaveClass("perf-badge");
+    expect(screen.getAllByText("Absent")[0]).toHaveClass("perf-badge");
     expect(screen.getByText("CurseForge")).toBeInTheDocument();
+    expect(screen.getByText("GitHub · RitchiQc/XalVulkan")).toBeInTheDocument();
   });
 
   it("convertit sans dupliquer par défaut puis affiche le rapport et recharge l’état", async () => {

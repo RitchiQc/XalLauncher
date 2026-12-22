@@ -441,6 +441,20 @@ fn resolve_project_tree<'a>(
         }
         let instance = state.store.instance(instance_id)?;
         let (project, version) = project_version(state, &instance, project_id, version_id).await?;
+        // Le manifeste du pack passe des slugs : on revérifie avec l'ID Modrinth réel
+        // que la version ciblée n'est pas déjà installée.
+        let real_id = project["id"].as_str().unwrap_or(project_id).to_string();
+        if let Some(target_version) = version["id"].as_str() {
+            if let Some(installed) = common::installed_content(
+                &state.store,
+                instance_id,
+                "modrinth",
+                &real_id,
+                Some(target_version),
+            ) {
+                return Ok(Some(installed));
+            }
+        }
         let project_type = project["project_type"]
             .as_str()
             .unwrap_or("mod")
