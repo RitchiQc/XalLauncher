@@ -266,6 +266,7 @@ pub async fn import_archive(
         created_at: Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,
+        perf_profile: None,
     };
     fs::write(
         store

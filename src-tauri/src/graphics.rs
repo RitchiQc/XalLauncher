@@ -138,6 +138,48 @@ pub fn classify(mod_id: &str, version: &str) -> Option<(ModClass, &'static str)>
     }
 }
 
+/// Mod écarté du transfert vers une instance Vulkan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedMod {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// `gl_only` (OpenGL uniquement) ou `needs_patch` (nécessite XalVulkan).
+    pub reason: String,
+}
+
+/// Sépare les mods transférables vers une instance Vulkan de ceux à écarter.
+/// En mode `strict`, les mods OpenGL uniquement et ceux nécessitant un patch sont
+/// toujours exclus ; sinon ils ne le sont que si la version embarque le Vulkan
+/// natif (sur 1.21.11–26.1, le chemin XalVulkan garde le rendu OpenGL interne).
+pub fn partition_mods(
+    version_id: &str,
+    mods: &[InstalledMod],
+    strict: bool,
+) -> (Vec<InstalledMod>, Vec<ExcludedMod>) {
+    let enforce = strict || supports_vulkan(version_id);
+    let mut kept = Vec::new();
+    let mut excluded = Vec::new();
+    for installed in mods {
+        let rejected = match classify(&installed.id, &installed.version) {
+            Some((ModClass::GlOnly, name)) if enforce => Some((name, "gl_only")),
+            Some((ModClass::NeedsPatch, name)) if enforce => Some((name, "needs_patch")),
+            _ => None,
+        };
+        match rejected {
+            Some((name, reason)) => excluded.push(ExcludedMod {
+                id: installed.id.clone(),
+                name: name.to_string(),
+                version: installed.version.clone(),
+                reason: reason.to_string(),
+            }),
+            None => kept.push(installed.clone()),
+        }
+    }
+    (kept, excluded)
+}
+
 fn detected_mods(mods: &[InstalledMod]) -> Vec<DetectedMod> {
     mods.iter()
         .filter_map(|installed| {
@@ -171,7 +213,12 @@ pub fn resolve(
         };
     }
     let patched_vulkan = detected.iter().any(|item| item.id == "xalvulkan");
-    let supports = supports_vulkan(version_id) || patched_vulkan;
+    let native_vulkan = supports_vulkan(version_id);
+    let supports = native_vulkan || patched_vulkan;
+    // XalVulkan compose la frame OpenGL du jeu vers la swapchain Vulkan : le rendu
+    // reste sur le chemin OpenGL interne, donc les mods « OpenGL only » et « à
+    // patcher » continuent de fonctionner. Seul le Vulkan natif (26.2+) les bloque.
+    let gl_path_kept = patched_vulkan && !native_vulkan;
     let gl_only: Vec<&str> = detected
         .iter()
         .filter(|item| item.class == ModClass::GlOnly)
@@ -196,7 +243,7 @@ pub fn resolve(
                 warnings.push("forced.vulkan_unsupported".into());
                 reasons.push("auto.no_vulkan".into());
                 Backend::Opengl
-            } else if !gl_only.is_empty() {
+            } else if !gl_only.is_empty() && !gl_path_kept {
                 warnings.push("forced.vulkan_gl_only_mods".into());
                 reasons.push("auto.gl_only_mods".into());
                 Backend::Opengl
@@ -212,14 +259,17 @@ pub fn resolve(
             if !supports {
                 reasons.push("auto.no_vulkan".into());
                 Backend::Opengl
-            } else if !gl_only.is_empty() {
+            } else if !gl_only.is_empty() && !gl_path_kept {
                 reasons.push("auto.gl_only_mods".into());
                 Backend::Opengl
-            } else if !needs_patch.is_empty() {
+            } else if !needs_patch.is_empty() && !gl_path_kept {
                 reasons.push("auto.needs_patch_mods".into());
                 Backend::Opengl
             } else if default_vulkan {
                 reasons.push("auto.vulkan_default".into());
+                Backend::Vulkan
+            } else if gl_path_kept {
+                reasons.push("auto.vulkan_via_xalvulkan".into());
                 Backend::Vulkan
             } else {
                 reasons.push("auto.vulkan_available".into());
@@ -227,6 +277,17 @@ pub fn resolve(
             }
         }
     };
+
+    // Chemin Vulkan patché (XalVulkan) : le rendu reste OpenGL en interne. On garde
+    // les mods OpenGL (Iris, Sodium 0.8) mais on prévient du coût du readback.
+    if gl_path_kept && backend == Backend::Vulkan {
+        if gl_only.iter().any(|name| name.contains("Iris")) {
+            warnings.push("warn.shaders_gl_only".into());
+        }
+        if !warnings.iter().any(|warning| warning == "warn.readback_cost") {
+            warnings.push("warn.readback_cost".into());
+        }
+    }
 
     let options_value = if supports_vulkan(version_id) {
         let value = match backend {
@@ -315,15 +376,22 @@ fn jar_mods(archive: &mut zip::ZipArchive<fs::File>) -> Vec<InstalledMod> {
 }
 
 /// Mods installés dans `game_dir/mods` (les jars illisibles sont ignorés).
-pub fn read_mods(game_dir: &Path) -> Vec<InstalledMod> {
+/// Mods contenus dans un jar de `mods/` (nom de fichier + entrées déclarées).
+#[derive(Debug, Clone)]
+pub struct InstalledJar {
+    pub file_name: String,
+    pub mods: Vec<InstalledMod>,
+}
+
+pub fn read_mod_jars(game_dir: &Path) -> Vec<InstalledJar> {
     let directory = game_dir.join("mods");
     let Ok(entries) = fs::read_dir(&directory) else {
         return Vec::new();
     };
-    let mut mods = Vec::new();
+    let mut jars = Vec::new();
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if !name.ends_with(".jar") {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if !file_name.to_ascii_lowercase().ends_with(".jar") {
             continue;
         }
         let Ok(file) = fs::File::open(entry.path()) else {
@@ -332,9 +400,19 @@ pub fn read_mods(game_dir: &Path) -> Vec<InstalledMod> {
         let Ok(mut archive) = zip::ZipArchive::new(file) else {
             continue;
         };
-        mods.extend(jar_mods(&mut archive));
+        jars.push(InstalledJar {
+            file_name,
+            mods: jar_mods(&mut archive),
+        });
     }
-    mods
+    jars
+}
+
+pub fn read_mods(game_dir: &Path) -> Vec<InstalledMod> {
+    read_mod_jars(game_dir)
+        .into_iter()
+        .flat_map(|jar| jar.mods)
+        .collect()
 }
 
 /// Écrit `preferredGraphicsBackend` dans `options.txt` avant le lancement.
@@ -386,8 +464,8 @@ pub fn instance_graphics_decision(
 #[cfg(test)]
 mod tests {
     use super::{
-        classify, parse_release, prepare, read_mods, resolve, supports_vulkan, version_at_least,
-        vulkan_is_default, Backend, InstalledMod, ModClass, OPTION_KEY,
+        classify, parse_release, partition_mods, prepare, read_mods, resolve, supports_vulkan,
+        version_at_least, vulkan_is_default, Backend, InstalledMod, ModClass, OPTION_KEY,
     };
     use crate::models::{GraphicsMode, Instance, Loader, ModuleState};
     use crate::store::Store;
@@ -440,6 +518,7 @@ mod tests {
             created_at: Utc::now(),
             last_played_at: None,
             total_play_seconds: 0,
+            perf_profile: None,
         }
     }
 
@@ -496,6 +575,40 @@ mod tests {
         let decision = resolve("26.4", Loader::Fabric, GraphicsMode::Auto, &ready);
         assert_eq!(decision.backend, Backend::Vulkan);
         assert_eq!(decision.detected.len(), 2);
+    }
+
+    #[test]
+    fn xalvulkan_allows_sodium_and_iris_on_1_21_11() {
+        let mods = mods(&[
+            ("xalvulkan", "0.11.1+1.21.11"),
+            ("sodium", "0.8.15+mc1.21.11"),
+            ("iris", "1.10.8+mc1.21.11"),
+        ]);
+        let decision = resolve("1.21.11", Loader::Fabric, GraphicsMode::Auto, &mods);
+        assert_eq!(decision.backend, Backend::Vulkan);
+        assert_eq!(decision.options_value, None);
+        assert!(decision
+            .reasons
+            .contains(&"auto.vulkan_via_xalvulkan".into()));
+        assert!(decision.warnings.contains(&"warn.shaders_gl_only".into()));
+        assert!(decision.warnings.contains(&"warn.readback_cost".into()));
+    }
+
+    #[test]
+    fn xalvulkan_without_open_gl_mods_only_warns_about_readback() {
+        let mods = mods(&[("xalvulkan", "0.11.1+1.21.11"), ("sodium", "0.8.15")]);
+        let decision = resolve("1.21.11", Loader::Fabric, GraphicsMode::Auto, &mods);
+        assert_eq!(decision.backend, Backend::Vulkan);
+        assert!(!decision.warnings.contains(&"warn.shaders_gl_only".into()));
+        assert!(decision.warnings.contains(&"warn.readback_cost".into()));
+    }
+
+    #[test]
+    fn native_vulkan_still_blocks_open_gl_only_mods_with_xalvulkan() {
+        let mods = mods(&[("xalvulkan", "0.11.1+26.4"), ("voxy", "0.4.0")]);
+        let decision = resolve("26.4", Loader::Fabric, GraphicsMode::Auto, &mods);
+        assert_eq!(decision.backend, Backend::Opengl);
+        assert!(decision.reasons.contains(&"auto.gl_only_mods".into()));
     }
 
     #[test]
@@ -605,6 +718,38 @@ mod tests {
 
         prepare(&store, &instance("empty", "26.2", GraphicsMode::Auto)).unwrap();
         assert!(!store.game_dir("empty").join("options.txt").exists());
+    }
+
+    #[test]
+    fn partitions_vulkan_incompatible_mods() {
+        let sample = mods(&[
+            ("sodium", "0.8.15+mc1.21.11"),
+            ("iris", "1.10.8+mc1.21.11"),
+            ("voxy", "0.4.0"),
+            ("distanthorizons", "2.3.0"),
+            ("lithium", "0.21.4"),
+            ("xalvulkan", "1.0.0"),
+        ]);
+        // 1.21.11 sans mode strict : le chemin XalVulkan garde le rendu OpenGL interne.
+        let (kept, excluded) = partition_mods("1.21.11", &sample, false);
+        assert_eq!(kept.len(), 6);
+        assert!(excluded.is_empty());
+        // Mode strict : OpenGL uniquement et patch requis sont écartés.
+        let (kept, excluded) = partition_mods("1.21.11", &sample, true);
+        let ids: Vec<&str> = excluded.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["sodium", "iris", "voxy", "distanthorizons"]);
+        assert_eq!(excluded[0].reason, "needs_patch");
+        assert_eq!(excluded[2].reason, "gl_only");
+        assert_eq!(kept.len(), 2);
+        // Vulkan natif (26.2+) : exclusion sans mode strict.
+        let (kept, excluded) = partition_mods("26.2", &sample, false);
+        assert_eq!(excluded.len(), 4);
+        assert_eq!(kept.len(), 2);
+        // Mods à jour : rien à exclure, même en Vulkan natif.
+        let current = mods(&[("sodium", "0.9.2+26.4"), ("iris", "1.12.3+fabric")]);
+        let (kept, excluded) = partition_mods("26.4", &current, false);
+        assert!(excluded.is_empty());
+        assert_eq!(kept.len(), 2);
     }
 }
 

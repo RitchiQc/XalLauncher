@@ -497,6 +497,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 last_played_at: None,
                 total_play_seconds: 0,
+                perf_profile: None,
             }])
             .unwrap();
         let game_dir = store.game_dir("instance");

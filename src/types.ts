@@ -31,7 +31,6 @@ export interface GraphicsDecision {
 export interface ModuleState {
   performance: boolean;
   performanceJvm: boolean;
-  performanceOptions: boolean;
   performancePriority: boolean;
   performanceEcoqos: boolean;
   performanceAffinity: boolean;
@@ -45,7 +44,6 @@ export interface ModuleState {
 export const defaultModules: ModuleState = {
   performance: false,
   performanceJvm: false,
-  performanceOptions: false,
   performancePriority: false,
   performanceEcoqos: false,
   performanceAffinity: false,
@@ -205,6 +203,7 @@ export interface Instance {
   createdAt: string;
   lastPlayedAt?: string;
   totalPlaySeconds: number;
+  perfProfile?: string | null;
 }
 
 export interface InstanceInput {
@@ -480,4 +479,59 @@ export interface DeviceCodeEvent {
   verificationUri: string;
   expiresIn: number;
   message: string;
+}
+
+export interface PerfBundleEntry {
+  slug: string;
+  name: string;
+  version: string;
+  note: string;
+  group: "required" | "optional" | "experimental" | "local";
+  installed: boolean;
+}
+
+export interface PerfBundleProfile {
+  key: string;
+  label: string;
+  description: string;
+  entries: PerfBundleEntry[];
+}
+
+export interface PerfBundleManual {
+  slug: string;
+  name: string;
+  source: string;
+  note: string;
+}
+
+export interface PerfBundleExcluded {
+  id: string;
+  name: string;
+  version: string;
+  reason: "gl_only" | "needs_patch";
+}
+
+export interface PerfBundleInfo {
+  supported: boolean;
+  minecraft: string;
+  profiles: PerfBundleProfile[];
+  local: PerfBundleEntry[];
+  manual: PerfBundleManual[];
+  localDir: string;
+  excluded: PerfBundleExcluded[];
+}
+
+export interface PerfBundleReport {
+  installed: string[];
+  skipped: string[];
+  failed: string[];
+  localCopied: string[];
+  localMissing: string[];
+}
+
+export interface PerfBundleConvertReport extends PerfBundleReport {
+  instance: Instance;
+  excluded: PerfBundleExcluded[];
+  disabledFiles: string[];
+  backup: string | null;
 }

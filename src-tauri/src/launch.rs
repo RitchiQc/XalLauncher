@@ -799,7 +799,6 @@ pub async fn launch_instance(
         command.creation_flags(0x08000000);
     }
     emit(&app, "Application des modules", 0, 1);
-    crate::modules::prepare(&state.store, &instance)?;
     crate::graphics::prepare(&state.store, &instance)?;
     if instance.modules.branding {
         crate::branding::ensure(&state.store, &instance)?;

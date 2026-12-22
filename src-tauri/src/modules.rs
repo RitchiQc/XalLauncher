@@ -1,9 +1,5 @@
 use crate::error::{AppError, Result};
-use crate::models::{Instance, ModuleState};
-use crate::options;
-use crate::store::Store;
-use std::fs;
-use std::path::Path;
+use crate::models::ModuleState;
 
 const LARGE_HEAP_MB: u32 = 12_288;
 
@@ -191,22 +187,6 @@ fn preset_flags(preset: GcPreset, java_major: u64, xmx_mb: Option<u32>) -> Vec<S
     flags
 }
 
-const PERFORMANCE_OPTIONS: &[(&str, &str)] = &[
-    ("renderDistance", "8"),
-    ("simulationDistance", "6"),
-    ("graphicsMode", "0"),
-    ("particles", "2"),
-    ("entityShadows", "false"),
-    ("biomeBlendRadius", "0"),
-    ("mipmapLevels", "0"),
-    ("enableVsync", "false"),
-    ("maxFps", "260"),
-    ("ao", "true"),
-    ("renderClouds", "false"),
-    ("cloudStatus", "0"),
-    ("syncChunkWrites", "false"),
-];
-
 pub fn apply_performance_jvm(
     jvm: &mut Vec<String>,
     cores: Option<usize>,
@@ -238,39 +218,6 @@ pub fn apply_performance_jvm(
             jvm.push(format!("-XX:ActiveProcessorCount={cores}"));
         }
     }
-}
-
-fn apply_performance_options(game_dir: &Path) -> Result<()> {
-    let path = game_dir.join("options.txt");
-    if !path.exists() {
-        return Ok(());
-    }
-    options::backup_once(&path)?;
-    let mut entries = options::read(&path)?;
-    for (key, value) in PERFORMANCE_OPTIONS {
-        if options::get(&entries, key).is_some() {
-            options::set(&mut entries, key, (*value).to_string());
-        }
-    }
-    options::write(&path, &entries)
-}
-
-fn prepare_options(game_dir: &Path, enabled: bool) -> Result<()> {
-    let marker = game_dir.join(".xal-performance-options");
-    if enabled {
-        apply_performance_options(game_dir)?;
-        fs::write(marker, b"1")?;
-    } else if marker.exists() {
-        options::restore(&game_dir.join("options.txt"))?;
-        fs::remove_file(marker)?;
-    }
-    Ok(())
-}
-
-pub fn prepare(store: &Store, instance: &Instance) -> Result<()> {
-    let game_dir = store.game_dir(&instance.id);
-    let enabled = instance.modules.performance && instance.modules.performance_options;
-    prepare_options(&game_dir, enabled)
 }
 
 pub fn performance_core_count() -> Option<usize> {

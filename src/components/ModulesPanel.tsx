@@ -12,7 +12,6 @@ import type { GcScanReport, Instance, ModuleState } from "@/types";
 
 const performanceOptions: { key: keyof ModuleState; label: string }[] = [
   { key: "performanceJvm", label: "Arguments JVM optimisés (GC + Aikar)" },
-  { key: "performanceOptions", label: "Presets graphiques dans options.txt" },
   { key: "performancePriority", label: "Priorité Windows élevée" },
   { key: "performanceEcoqos", label: "Désactiver EcoQoS / throttling" },
   { key: "performanceAffinity", label: "Affinité P-cores (CPU hybrides)" },
@@ -62,7 +61,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
   return <section className="content-section">
     <div className="section-toolbar"><div><h3>Modules de l’instance</h3><span className="muted">Appliqués au prochain lancement, aucun mod n’est installé automatiquement.</span></div><Save size={17} /></div>
     <div className="modules-grid">
-      <ModuleCard icon={<Gauge />} title="Performance" description="Optimise Java et les réglages du jeu sans modifier les fichiers du modloader." enabled={modules.performance} onToggle={(value) => void update(value ? { performance: true, performanceJvm: true, performanceOptions: true } : { performance: false })}>
+      <ModuleCard icon={<Gauge />} title="Performance" description="Optimise Java et les réglages du jeu sans modifier les fichiers du modloader." enabled={modules.performance} onToggle={(value) => void update(value ? { performance: true, performanceJvm: true } : { performance: false })}>
         <div className={modules.performance ? "module-options" : "module-options off"}>
           <div className="gc-options">
             {gcPresets.map((preset) => {
@@ -84,7 +83,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
             return target ? <button type="button" key={preset.key} className="gc-upgrade" onClick={() => void applyGcPreset(instance.id, preset.key, { javaMajor: target })}>{t("gc.module.upgrade", { preset: preset.label, java: target })}</button> : null;
           })}
         </div>
-        <span className="module-note">options.txt est sauvegardé puis restauré automatiquement quand le module est désactivé. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
+        <span className="module-note">Le launcher ne modifie pas options.txt : vos réglages graphiques restent les vôtres. Seuls les arguments JVM, la priorité et l’affinité sont appliqués. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
 
         {scan && scan.samples > 0 ? <div id="gc-scan-card" className={scan.running ? "gc-scan running" : "gc-scan"}>
           <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{gcPresetInfo(scan.preset).label} · {scan.confidence}</small></header>

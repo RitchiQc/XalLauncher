@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { translateError } from "@/i18n/translate";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport, PerfBundleInfo, PerfBundleReport, PerfBundleConvertReport } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -32,6 +32,9 @@ export const api = {
   setInstanceIcon: (id: string, sourcePath: string | null) => invoke<Instance>("set_instance_icon", { id, sourcePath }),
   instanceIconPath: (id: string) => invoke<string | null>("instance_icon_path", { id }),
   graphicsDecision: (id: string) => invoke<GraphicsDecision>("instance_graphics_decision", { id }),
+  perfBundleInfo: (id: string) => invoke<PerfBundleInfo>("perf_bundle_info", { id }),
+  installPerfBundle: (id: string, profile: string, optional: string[], experimental: boolean) => invoke<PerfBundleReport>("install_perf_bundle", { id, profile, optional, experimental }),
+  convertInstanceToPerf: (id: string, profile: string, optional: string[], experimental: boolean, duplicate: boolean, backup: boolean, strict: boolean, applySettings: boolean) => invoke<PerfBundleConvertReport>("convert_instance_to_perf", { id, profile, optional, experimental, duplicate, backup, strict, applySettings }),
   launch: (id: string, accountId: string, serverOverride?: string) => invoke<LaunchResult>("launch_instance", { id, accountId, serverOverride }),
   stop: (id: string) => invoke<void>("stop_game", { id }),
   forceKill: (id: string) => invoke<void>("force_kill_game", { id }),

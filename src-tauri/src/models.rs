@@ -10,8 +10,6 @@ pub struct ModuleState {
     #[serde(default)]
     pub performance_jvm: bool,
     #[serde(default)]
-    pub performance_options: bool,
-    #[serde(default)]
     pub performance_priority: bool,
     #[serde(default)]
     pub performance_ecoqos: bool,
@@ -42,7 +40,6 @@ impl Default for ModuleState {
         Self {
             performance: false,
             performance_jvm: false,
-            performance_options: false,
             performance_priority: false,
             performance_ecoqos: false,
             performance_affinity: false,
@@ -93,6 +90,9 @@ pub struct Instance {
     pub last_played_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub total_play_seconds: u64,
+    /// Profil de pack performance appliqué (`vulkan`, `vulkan-shaders`, …).
+    #[serde(default)]
+    pub perf_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

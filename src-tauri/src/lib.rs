@@ -25,6 +25,7 @@ mod modpacks;
 mod modules;
 mod options;
 mod pack_index;
+mod perf_bundle;
 mod providers;
 mod secrets;
 mod servers;
@@ -149,6 +150,9 @@ pub fn run() {
             pack_index::list_pack_contents,
             pack_index::provider_projects,
             pack_index::list_categories,
+perf_bundle::perf_bundle_info,
+perf_bundle::install_perf_bundle,
+perf_bundle::convert_instance_to_perf,
             content::list_content,
             content::toggle_content,
             content::delete_content,

@@ -1326,6 +1326,7 @@ pub async fn install_horizon_modpack(
         created_at: chrono::Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,
+        perf_profile: None,
     };
     let marker = serde_json::json!({
         "id": project.id,

@@ -118,6 +118,7 @@ pub fn create_instance(
         created_at: Utc::now(),
         last_played_at: None,
         total_play_seconds: 0,
+        perf_profile: None,
     };
     fs::create_dir_all(state.store.game_dir(&instance.id))?;
     let mut instances = state.store.instances()?;
@@ -138,12 +139,13 @@ pub fn update_instance(
         .iter_mut()
         .find(|instance| instance.id == id)
         .ok_or_else(|| AppError::new("Instance introuvable"))?;
-    let (created_at, last_played_at, total_play_seconds, icon_url, icon_file) = (
+    let (created_at, last_played_at, total_play_seconds, icon_url, icon_file, perf_profile) = (
         existing.created_at,
         existing.last_played_at,
         existing.total_play_seconds,
         existing.icon_url.clone(),
         existing.icon_file.clone(),
+        existing.perf_profile.clone(),
     );
     let loader_version = input
         .loader_version
@@ -172,10 +174,51 @@ pub fn update_instance(
         created_at,
         last_played_at,
         total_play_seconds,
+        perf_profile,
     };
     let result = existing.clone();
     state.store.save_instances(&instances)?;
     Ok(result)
+}
+
+pub(crate) fn clone_instance(
+    store: &crate::store::Store,
+    id: &str,
+    name_suffix: &str,
+) -> Result<Instance> {
+    let source = store.instance(id)?;
+    let destination_id = uuid::Uuid::new_v4().to_string();
+    let destination = Instance {
+        id: destination_id.clone(),
+        name: format!("{} {name_suffix}", source.name),
+        created_at: Utc::now(),
+        last_played_at: None,
+        total_play_seconds: 0,
+        ..source
+    };
+    fs::create_dir_all(store.instance_dir(&destination_id))?;
+    if let Some(icon) = destination
+        .icon_file
+        .as_deref()
+        .filter(|name| valid_icon_name(name))
+    {
+        let source_icon = store.instance_dir(id).join(icon);
+        if source_icon.is_file() {
+            fs::copy(source_icon, store.instance_dir(&destination_id).join(icon))?;
+        }
+    }
+    copy_directory(
+        &store.game_dir(id),
+        &store.game_dir(&destination_id),
+    )?;
+    copy_directory(
+        &store.instance_dir(id).join("metadata"),
+        &store.instance_dir(&destination_id).join("metadata"),
+    )?;
+    let mut instances = store.instances()?;
+    instances.push(destination.clone());
+    store.save_instances(&instances)?;
+    Ok(destination)
 }
 
 #[tauri::command]
@@ -183,42 +226,7 @@ pub fn duplicate_instance(
     id: String,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Instance> {
-    let source = state.store.instance(&id)?;
-    let destination_id = uuid::Uuid::new_v4().to_string();
-    let destination = Instance {
-        id: destination_id.clone(),
-        name: format!("{} — copie", source.name),
-        created_at: Utc::now(),
-        last_played_at: None,
-        total_play_seconds: 0,
-        ..source
-    };
-    fs::create_dir_all(state.store.instance_dir(&destination_id))?;
-    if let Some(icon) = destination
-        .icon_file
-        .as_deref()
-        .filter(|name| valid_icon_name(name))
-    {
-        let source_icon = state.store.instance_dir(&id).join(icon);
-        if source_icon.is_file() {
-            fs::copy(
-                source_icon,
-                state.store.instance_dir(&destination_id).join(icon),
-            )?;
-        }
-    }
-    copy_directory(
-        &state.store.game_dir(&id),
-        &state.store.game_dir(&destination_id),
-    )?;
-    copy_directory(
-        &state.store.instance_dir(&id).join("metadata"),
-        &state.store.instance_dir(&destination_id).join("metadata"),
-    )?;
-    let mut instances = state.store.instances()?;
-    instances.push(destination.clone());
-    state.store.save_instances(&instances)?;
-    Ok(destination)
+    clone_instance(&state.store, &id, "— copie")
 }
 
 fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> Result<()> {

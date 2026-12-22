@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "xal-performance",
+  "minecraft": ["1.21.11"],
+  "loader": "fabric",
+  "profiles": [
+    {
+      "key": "vulkan",
+      "label": "Performance (Vulkan)",
+      "description": "Pack performance pour Minecraft 1.21.11 lancé avec le backend Vulkan de XalVulkan (la frame OpenGL du jeu est composée vers Vulkan).",
+      "required": [
+        { "slug": "fabric-api", "mod_id": "fabric-api", "name": "Fabric API", "version": "0.141.7+1.21.11" },
+        { "slug": "sodium", "mod_id": "sodium", "name": "Sodium", "version": "0.8.15+mc1.21.11", "note": "Rendu du terrain (reste sur le chemin OpenGL interne de XalVulkan)" },
+        { "slug": "lithium", "mod_id": "lithium", "name": "Lithium", "version": "0.21.4+mc1.21.11", "note": "Ticks et logique serveur/client" },
+        { "slug": "immediatelyfast", "mod_id": "immediatelyfast", "name": "ImmediatelyFast", "version": "1.14.4+1.21.11", "note": "Batching du rendu immédiat" },
+        { "slug": "entityculling", "mod_id": "entityculling", "name": "EntityCulling", "version": "1.12.3", "note": "Culling des entités hors champ" },
+        { "slug": "ferrite-core", "mod_id": "ferritecore", "name": "FerriteCore", "version": "8.2.0", "note": "Empreinte mémoire" },
+        { "slug": "sodium-extra", "mod_id": "sodium-extra", "name": "Sodium Extra", "version": "0.9.6+mc1.21.11" },
+        { "slug": "vmp-fabric", "mod_id": "vmp", "name": "Very Many Players", "version": "0.2.0+beta.7.228", "note": "Optimisations de foule côté client" },
+        { "slug": "particle-core", "mod_id": "particle_core", "name": "Particle Core", "version": "0.3.2+1.21.11", "note": "Rendu des particules" },
+        { "slug": "ixeris", "mod_id": "ixeris", "name": "Ixeris", "version": "4.7.1+1.21.11", "note": "Latence souris/clavier" },
+        { "slug": "asynclogger", "mod_id": "asynclogger", "name": "AsyncLogger", "version": "2.2.3+1.21.11", "note": "Journalisation hors thread de rendu" },
+        { "slug": "structure-layout-optimizer", "mod_id": "structure_layout_optimizer", "name": "Structure Layout Optimizer", "version": "1.1.7+1.21.11" },
+        { "slug": "faster-shadow-mapper", "mod_id": "fastershadowmapper", "name": "Faster Shadow Mapper", "version": "1.0.2+1.21.11" },
+        { "slug": "spark", "mod_id": "spark", "name": "spark", "version": "1.10.170", "note": "Profilage FPS (/sparkc)" }
+      ],
+      "optional": [
+        { "slug": "cull-fewer-leaves", "mod_id": "cullfewerleaves", "name": "Cull Fewer Leaves", "version": "1.1.2+1.21.11" },
+        { "slug": "moreculling", "mod_id": "moreculling", "name": "More Culling", "version": "1.6.2" },
+        { "slug": "debugify", "mod_id": "debugify", "name": "Debugify", "version": "1.21.11+1.2", "note": "Corrige des bugs vanilla" },
+        { "slug": "threadtweak", "mod_id": "threadtweak", "name": "ThreadTweak", "version": "0.1.8+mc1.21.11" },
+        { "slug": "continuity", "mod_id": "continuity", "name": "Continuity", "version": "3.0.1-beta.1+1.21.11", "note": "Textures connectées" },
+        { "slug": "3dskinlayers", "mod_id": "skinlayers3d", "name": "3D Skin Layers", "version": "1.12.0+mc1.21.11", "note": "Calques de peau 3D" }
+      ],
+      "experimental": [
+        { "slug": "c2me-fabric", "mod_id": "c2me", "name": "C2ME", "version": "0.4.0-alpha.0.28+1.21.11", "note": "Alpha : génération de chunks parallèle" },
+        { "slug": "scalablelux", "mod_id": "scalablelux", "name": "ScalableLux", "version": "0.3.0-alpha.0.3+1.21.11", "note": "Alpha : moteur de lumière" }
+      ]
+    },
+    {
+      "key": "vulkan-shaders",
+      "label": "Vulkan + Shaders",
+      "description": "Comme Performance (Vulkan) mais avec Iris : les shaderpacks restent rendus par le chemin OpenGL interne de XalVulkan (coût de readback par image).",
+      "extends": "vulkan",
+      "required": [
+        { "slug": "iris", "mod_id": "iris", "name": "Iris Shaders", "version": "1.10.8+mc1.21.11", "note": "Reste sur le chemin OpenGL interne : les shaders fonctionnent mais coûtent des FPS" }
+      ]
+    }
+  ],
+  "local": [
+    { "id": "xalvulkan", "name": "XalVulkan", "file": "xalvulkan", "note": "Backend Vulkan pour 1.21.11 → 26.1 (obligatoire pour Vulkan sur 1.21.11)" },
+    { "id": "xaloptimizer", "name": "XalOptimizer", "file": "xaloptimizer", "note": "f3Cache, textWidthCache, dynamicFps, quickPackLoad" }
+  ],
+  "manual": [
+    { "slug": "modernfix", "name": "ModernFix", "source": "curseforge", "note": "Aucune version 1.21.11 sur Modrinth : à installer depuis CurseForge" }
+  ]
+}

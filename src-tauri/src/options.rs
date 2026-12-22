@@ -17,6 +17,7 @@ pub fn backup_once(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn restore(path: &Path) -> Result<bool> {
     let backup = backup_path(path);
     if !backup.exists() {
