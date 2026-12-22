@@ -216,6 +216,8 @@ struct InstallJob {
     project: Value,
     version: Value,
     project_type: String,
+    /// Version explicitement demandée (entrée du pack ou dépendance épinglée).
+    pinned: bool,
 }
 
 fn ensure_version_compatible(
@@ -348,6 +350,31 @@ pub(crate) async fn install_modrinth(
     if jobs.is_empty() {
         return existing.ok_or_else(|| AppError::new("Ce contenu est déjà installé"));
     }
+    // La racine est poussée en dernier par `resolve_project_tree` : on compare
+    // les entrées à son identifiant Modrinth réel, pas au slug demandé.
+    let main_id = jobs
+        .last()
+        .map(|job| job.project["id"].as_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    // Un même projet peut arriver deux fois (entrée du pack par slug + dépendance
+    // épinglée par identifiant) : un seul job par projet, la version épinglée gagne.
+    let resolved_jobs = std::mem::take(&mut jobs);
+    for job in resolved_jobs {
+        let project_id = job.project["id"].as_str().unwrap_or_default().to_string();
+        let Some(index) = jobs
+            .iter()
+            .position(|item| item.project["id"].as_str().unwrap_or_default() == project_id)
+        else {
+            jobs.push(job);
+            continue;
+        };
+        if jobs[index].version["id"] == job.version["id"] {
+            continue;
+        }
+        if job.pinned && !jobs[index].pinned {
+            jobs[index] = job;
+        }
+    }
     let targets: Vec<(String, String)> = jobs
         .iter()
         .map(|job| {
@@ -357,12 +384,6 @@ pub(crate) async fn install_modrinth(
             )
         })
         .collect();
-    // La racine est poussée en dernier par `resolve_project_tree` : on compare
-    // les entrées à son identifiant Modrinth réel, pas au slug demandé.
-    let main_id = jobs
-        .last()
-        .map(|job| job.project["id"].as_str().unwrap_or_default().to_string())
-        .unwrap_or_default();
     let total = jobs.len();
     let concurrency = state.store.settings()?.download_concurrency.clamp(1, 32);
     let completed = std::sync::Arc::new(AtomicUsize::new(0));
@@ -482,6 +503,7 @@ fn resolve_project_tree<'a>(
             project,
             version,
             project_type,
+            pinned: version_id.is_some(),
         });
         Ok(None)
     })

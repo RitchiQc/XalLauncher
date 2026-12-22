@@ -27,6 +27,9 @@ struct Bundle {
     minecraft: Vec<String>,
     #[allow(dead_code)]
     loader: String,
+    /// Version minimale de Fabric Loader exigée par le pack.
+    #[serde(default, alias = "min_loader")]
+    min_loader: Option<String>,
     profiles: Vec<Profile>,
     #[serde(default)]
     local: Vec<LocalMod>,
@@ -73,6 +76,9 @@ pub struct Entry {
     /// Versions Modrinth imposées aux autres mods quand cette entrée est retenue.
     #[serde(default)]
     pins: HashMap<String, String>,
+    /// Version minimale de Java exigée par ce mod (ex. C2ME : 25).
+    #[serde(default, alias = "min_java")]
+    min_java: Option<u32>,
 }
 
 fn default_provider() -> String {
@@ -154,6 +160,31 @@ pub struct BundleInfo {
     selected_experimental: bool,
     /// Profil du pack enregistré sur l'instance (`perfProfile`).
     selected_profile: Option<String>,
+    /// Version de Fabric Loader de l'instance.
+    loader_version: Option<String>,
+    /// Version minimale de Fabric Loader exigée par le pack et les mods installés.
+    min_loader: Option<String>,
+    loader_ok: bool,
+    /// Version de Java exigée par les mods installés.
+    required_java: u32,
+    java_ok: bool,
+}
+
+/// Prérequis du pack ajustés automatiquement (loader, Java) et réparations.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRequirements {
+    pub loader_before: Option<String>,
+    pub loader_after: Option<String>,
+    pub loader_required: Option<String>,
+    pub java_before: Option<u32>,
+    pub java_after: Option<u32>,
+    pub java_required: Option<u32>,
+    /// Mods réinstallés à la version attendue (pins ou version du manifeste).
+    pub repaired: Vec<String>,
+    /// Jars en double écartés vers `mods-disabled/`.
+    pub deduplicated: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Catalogue du pack sans instance (création d'une instance XalPackPerf).
@@ -185,6 +216,8 @@ pub struct ConvertReport {
     /// Conflits `breaks` détectés entre mods installés (avertissements).
     pub warnings: Vec<String>,
     pub backup: Option<String>,
+    /// Prérequis ajustés automatiquement après l'installation.
+    pub requirements: Option<PackRequirements>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -201,6 +234,8 @@ pub struct InstallReport {
     disabled: Vec<String>,
     /// Conflits `breaks` détectés entre mods installés (avertissements).
     warnings: Vec<String>,
+    /// Prérequis ajustés automatiquement après l'installation.
+    requirements: Option<PackRequirements>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -213,6 +248,172 @@ struct Flat {
 fn bundle() -> Result<Bundle> {
     serde_json::from_str(BUNDLE_JSON)
         .map_err(|error| AppError::new(format!("Manifeste du pack performance invalide : {error}")))
+}
+
+fn version_parts(version: &str) -> Vec<u64> {
+    version
+        .trim()
+        .split('.')
+        .map(|piece| {
+            piece
+                .chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect::<String>()
+        })
+        .take_while(|piece| !piece.is_empty())
+        .filter_map(|piece| piece.parse().ok())
+        .collect()
+}
+
+/// `Some(parts)` seulement si la chaîne contient au moins un nombre.
+fn version_parts_opt(version: &str) -> Option<Vec<u64>> {
+    let parts = version_parts(version);
+    (!parts.is_empty()).then_some(parts)
+}
+
+fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
+    let length = left.len().max(right.len());
+    for index in 0..length {
+        let first = left.get(index).copied().unwrap_or(0);
+        let second = right.get(index).copied().unwrap_or(0);
+        if first != second {
+            return first.cmp(&second);
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn version_at_least(current: &str, required: &[u64]) -> bool {
+    compare_versions(&version_parts(current), required) != std::cmp::Ordering::Less
+}
+
+fn format_parts(parts: &[u64]) -> String {
+    parts
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn max_parts(first: Option<Vec<u64>>, second: Option<Vec<u64>>) -> Option<Vec<u64>> {
+    match (first, second) {
+        (Some(left), Some(right)) => Some(if compare_versions(&left, &right).is_lt() {
+            right
+        } else {
+            left
+        }),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
+}
+
+/// Borne inférieure d'une exigence Fabric (`">=0.20.0"`, `"~0.20.1"`, `["^1", ">=2"]`).
+fn requirement_bound(value: &serde_json::Value) -> Option<Vec<u64>> {
+    let texts: Vec<&str> = match value {
+        serde_json::Value::String(text) => vec![text.as_str()],
+        serde_json::Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>(),
+        _ => return None,
+    };
+    let mut best: Option<Vec<u64>> = None;
+    for text in texts {
+        for token in text.split_whitespace() {
+            if token.starts_with('<') {
+                continue;
+            }
+            let body = token
+                .trim_start_matches(">=")
+                .trim_start_matches("<=")
+                .trim_start_matches('>')
+                .trim_start_matches('=')
+                .trim_start_matches('~')
+                .trim_start_matches('^');
+            if body.is_empty() || body == "*" {
+                continue;
+            }
+            let parts = version_parts(body);
+            if parts.is_empty() {
+                continue;
+            }
+            best = max_parts(best, Some(parts));
+        }
+    }
+    best
+}
+
+fn fabric_manifest(path: &Path) -> Option<serde_json::Value> {
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut raw = archive.by_name("fabric.mod.json").ok()?;
+    let mut content = String::new();
+    std::io::Read::read_to_string(&mut raw, &mut content).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+/// Exigences minimales déclarées par les mods installés (`fabric.mod.json`) :
+/// version de Fabric Loader et version de Java.
+pub(crate) fn jar_requirements(game_dir: &Path) -> (Option<Vec<u64>>, Option<u64>) {
+    let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
+        return (None, None);
+    };
+    let mut loader: Option<Vec<u64>> = None;
+    let mut java: Option<u64> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_jar = path
+            .extension()
+            .map(|extension| extension.eq_ignore_ascii_case("jar"))
+            .unwrap_or(false);
+        if !is_jar {
+            continue;
+        }
+        let Some(value) = fabric_manifest(&path) else {
+            continue;
+        };
+        let Some(depends) = value.get("depends").and_then(|item| item.as_object()) else {
+            continue;
+        };
+        if let Some(found) = depends.get("fabricloader").and_then(requirement_bound) {
+            loader = max_parts(loader, Some(found));
+        }
+        if let Some(found) = depends.get("java").and_then(requirement_bound) {
+            let major = found.first().copied().unwrap_or(0);
+            if major > 0 {
+                java = Some(java.map_or(major, |current| current.max(major)));
+            }
+        }
+    }
+    (loader, java)
+}
+
+/// Garde-fou au lancement : un mod installé exige un loader ou un Java plus récent.
+pub(crate) fn check_requirements(
+    instance: &Instance,
+    game_dir: &Path,
+    java_major: u64,
+) -> Result<()> {
+    let (loader, java) = jar_requirements(game_dir);
+    if let Some(required) = loader {
+        if instance.loader == Loader::Fabric {
+            let current = instance.loader_version.clone().unwrap_or_default();
+            if !current.is_empty() && !version_at_least(&current, &required) {
+                return Err(AppError::new(format!(
+                    "Un mod installé exige Fabric Loader {} ou supérieur (instance en {current}). Modifiez l’instance (Version du modloader) ou relancez l’installation du pack performance.",
+                    format_parts(&required)
+                )));
+            }
+        }
+    }
+    if let Some(required) = java {
+        if java_major < required {
+            return Err(AppError::new(format!(
+                "Un mod installé exige Java {required} ou supérieur (Java {java_major} sélectionné). Choisissez Java {required} dans Modifier l’instance ou relancez l’installation du pack performance.",
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn merge(target: &mut Vec<Entry>, source: &[Entry]) {
@@ -362,7 +563,12 @@ fn local_installed(local: &LocalMod, files: &[String]) -> bool {
 fn local_targets(version_id: &str) -> Vec<String> {
     let mut targets = vec![version_id.to_string()];
     let parts: Vec<&str> = version_id.split('.').collect();
-    if parts.len() == 3 && parts[0].parse::<u32>().map(|major| major >= 26).unwrap_or(false) {
+    if parts.len() == 3
+        && parts[0]
+            .parse::<u32>()
+            .map(|major| major >= 26)
+            .unwrap_or(false)
+    {
         targets.push(format!("{}.{}", parts[0], parts[1]));
     }
     targets
@@ -389,7 +595,11 @@ fn jar_version_key(name: &str, prefix: &str) -> Vec<u64> {
     let lower = name.to_ascii_lowercase();
     let rest = lower.strip_prefix(prefix).unwrap_or(&lower);
     let rest = rest.trim_start_matches('-');
-    let main = rest.split('+').next().unwrap_or(rest).trim_end_matches(".jar");
+    let main = rest
+        .split('+')
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches(".jar");
     main.split('.')
         .map(|part| {
             part.chars()
@@ -413,7 +623,10 @@ fn find_local_jar(dir: &Path, prefix: &str, version_id: &str) -> Option<PathBuf>
                 .unwrap_or(false)
         })
         .map(|path| {
-            let key = jar_version_key(&path.file_name().unwrap_or_default().to_string_lossy(), prefix);
+            let key = jar_version_key(
+                &path.file_name().unwrap_or_default().to_string_lossy(),
+                prefix,
+            );
             (key, path)
         })
         .collect();
@@ -453,7 +666,10 @@ fn build_entries(flat: &Flat, index: Option<&(HashSet<String>, Vec<String>)>) ->
 }
 
 #[tauri::command]
-pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) -> Result<BundleInfo> {
+pub fn perf_bundle_info(
+    id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<BundleInfo> {
     let instance = state.store.instance(&id)?;
     let bundle = bundle()?;
     let game_dir = state.store.game_dir(&id);
@@ -489,13 +705,31 @@ pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) ->
         .collect();
     let local_dir = local_dir(state.store.root(), &instance.version_id);
     let _ = fs::create_dir_all(&local_dir);
-    let keys: Vec<String> = bundle.profiles.iter().map(|item| item.key.clone()).collect();
+    let keys: Vec<String> = bundle
+        .profiles
+        .iter()
+        .map(|item| item.key.clone())
+        .collect();
     let pack_ids = pack_mod_ids(&bundle, &keys);
-    let (_, excluded) = graphics::partition_mods(
-        &instance.version_id,
-        &graphics::read_mods(&game_dir),
-        false,
+    let (_, excluded) =
+        graphics::partition_mods(&instance.version_id, &graphics::read_mods(&game_dir), false);
+    let (jar_loader, jar_java) = jar_requirements(&game_dir);
+    let required_loader = max_parts(
+        bundle.min_loader.as_deref().and_then(version_parts_opt),
+        jar_loader.clone(),
     );
+    let default_java = crate::modules::default_java_major(&instance.version_id) as u32;
+    let required_java = default_java.max(jar_java.unwrap_or(0) as u32);
+    let loader_ok = required_loader
+        .as_ref()
+        .map(|required| {
+            instance
+                .loader_version
+                .as_deref()
+                .is_some_and(|current| version_at_least(current, required))
+        })
+        .unwrap_or(true);
+    let java_ok = instance.java_major.unwrap_or(default_java) >= required_java;
     Ok(BundleInfo {
         supported: supports(&bundle, &instance),
         minecraft: instance.version_id.clone(),
@@ -510,6 +744,11 @@ pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) ->
         selected_optional: instance.perf_optional.clone(),
         selected_experimental: instance.perf_experimental,
         selected_profile: instance.perf_profile.clone(),
+        loader_version: instance.loader_version.clone(),
+        min_loader: required_loader.as_ref().map(|parts| format_parts(parts)),
+        loader_ok,
+        required_java,
+        java_ok,
     })
 }
 
@@ -575,7 +814,9 @@ fn selection_overrides(selected: &[&Entry]) -> HashMap<String, String> {
     }
     for entry in selected {
         for (slug, version_id) in &entry.pins {
-            overrides.entry(slug.clone()).or_insert_with(|| version_id.clone());
+            overrides
+                .entry(slug.clone())
+                .or_insert_with(|| version_id.clone());
         }
     }
     overrides
@@ -903,14 +1144,19 @@ fn select_entries<'a>(
     let mut kept: Vec<&Entry> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
     for entry in candidates {
-        let Some(index) = kept.iter().position(|existing| conflicting(entry, existing)) else {
+        let Some(index) = kept
+            .iter()
+            .position(|existing| conflicting(entry, existing))
+        else {
             kept.push(entry);
             continue;
         };
         let existing = kept[index];
         if declares_conflict(entry, &existing.slug) && !declares_conflict(existing, &entry.slug) {
             dropped.push(entry.slug.clone());
-        } else if declares_conflict(existing, &entry.slug) && !declares_conflict(entry, &existing.slug) {
+        } else if declares_conflict(existing, &entry.slug)
+            && !declares_conflict(entry, &existing.slug)
+        {
             dropped.push(existing.slug.clone());
             kept.remove(index);
             kept.push(entry);
@@ -926,7 +1172,10 @@ fn disable_conflicting_entries(game_dir: &Path, dropped: &[String]) -> Vec<Strin
     if dropped.is_empty() {
         return Vec::new();
     }
-    let targets: HashSet<String> = dropped.iter().map(|slug| slug.to_ascii_lowercase()).collect();
+    let targets: HashSet<String> = dropped
+        .iter()
+        .map(|slug| slug.to_ascii_lowercase())
+        .collect();
     let mut files: Vec<String> = Vec::new();
     for jar in graphics::read_mod_jars(game_dir) {
         let by_id = jar
@@ -962,23 +1211,13 @@ pub(crate) fn breaks_conflicts(game_dir: &Path) -> Vec<String> {
         if !is_jar {
             continue;
         }
-        let Ok(file) = fs::File::open(&path) else {
+        let Some(value) = fabric_manifest(&path) else {
             continue;
         };
-        let Ok(mut archive) = zip::ZipArchive::new(file) else {
-            continue;
-        };
-        let Ok(mut raw) = archive.by_name("fabric.mod.json") else {
-            continue;
-        };
-        let mut content = String::new();
-        if std::io::Read::read_to_string(&mut raw, &mut content).is_err() {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
-            continue;
-        };
-        let id = value["id"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let id = value["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         if id.is_empty() {
             continue;
         }
@@ -1041,7 +1280,9 @@ async fn install_profile(
             Err(error) if error.message.contains("déjà installé") => {
                 report.skipped.push(entry.slug.clone())
             }
-            Err(error) => report.failed.push(format!("{} — {}", entry.slug, error.message)),
+            Err(error) => report
+                .failed
+                .push(format!("{} — {}", entry.slug, error.message)),
         }
         done += 1;
         emit_progress(&app, "Installation des mods du pack", done, total.max(1));
@@ -1061,13 +1302,319 @@ async fn install_profile(
             }
         }
         local_done += 1;
-        emit_progress(&app, "Jars locaux (GitHub Releases)", local_done, local_total.max(1));
+        emit_progress(
+            &app,
+            "Jars locaux (GitHub Releases)",
+            local_done,
+            local_total.max(1),
+        );
     }
     cleanup_disabled_duplicates(&game_dir);
     report.disabled = disable_conflicting_entries(&game_dir, &report.conflicts);
     report.warnings = breaks_conflicts(&game_dir);
 
     Ok(report)
+}
+
+/// `true` si la version déclarée par le jar correspond à celle du manifeste
+/// (`0.2.0+beta.7.228+1.21.11` correspond à `0.2.0+beta.7.228`).
+fn version_matches(installed: &str, declared: &str) -> bool {
+    let declared = declared.trim();
+    if declared.is_empty() {
+        return true;
+    }
+    let installed = installed.trim();
+    installed.eq_ignore_ascii_case(declared) || installed.starts_with(declared)
+}
+
+/// Mods dont la version est imposée par le pack (id de mod → version Modrinth).
+pub(crate) fn pinned_mods(instance: &Instance) -> HashMap<String, String> {
+    let mut pinned = HashMap::new();
+    let Ok(bundle) = bundle() else {
+        return pinned;
+    };
+    let Some(profile) = instance.perf_profile.as_deref() else {
+        return pinned;
+    };
+    let Ok(flat) = flatten(&bundle, profile) else {
+        return pinned;
+    };
+    let optional = sanitize_optional(&instance.perf_optional, &optional_slugs(&bundle));
+    let (selected, _) = select_entries(&flat, &optional, instance.perf_experimental);
+    let overrides = selection_overrides(&selected);
+    for entry in &selected {
+        if let Some(version_id) = overrides.get(&entry.slug) {
+            if !entry.mod_id.is_empty() {
+                pinned.insert(entry.mod_id.to_ascii_lowercase(), version_id.clone());
+            }
+            pinned.insert(entry.slug.to_ascii_lowercase(), version_id.clone());
+        }
+    }
+    pinned
+}
+
+/// Index des mods déclarés dans `mods/` : id → (fichier, version).
+fn jar_mod_ids(game_dir: &Path) -> HashMap<String, Vec<(String, String)>> {
+    let mut index: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for jar in graphics::read_mod_jars(game_dir) {
+        for module in &jar.mods {
+            index
+                .entry(module.id.to_ascii_lowercase())
+                .or_default()
+                .push((jar.file_name.clone(), module.version.clone()));
+        }
+    }
+    for list in index.values_mut() {
+        list.sort();
+        list.dedup();
+    }
+    index
+}
+
+async fn upgrade_loader(
+    state: &crate::AppState,
+    instance: &Instance,
+    required: &[u64],
+) -> Result<String> {
+    let versions =
+        crate::versions::loader_versions(state, Loader::Fabric, &instance.version_id).await?;
+    let picked = versions
+        .iter()
+        .find(|item| item.stable && version_at_least(&item.version, required))
+        .or_else(|| versions.iter().find(|item| item.stable))
+        .or_else(|| {
+            versions
+                .iter()
+                .find(|item| version_at_least(&item.version, required))
+        })
+        .or_else(|| versions.first())
+        .ok_or_else(|| {
+            AppError::new(format!(
+                "Aucune version Fabric disponible pour Minecraft {}",
+                instance.version_id
+            ))
+        })?;
+    Ok(picked.version.clone())
+}
+
+/// Remet une instance XalPackPerf dans un état jouable immédiatement : versions
+/// imposées par le pack réinstallées, jars en double écartés, Fabric Loader et
+/// Java relevés au minimum exigé par le manifeste et les mods installés.
+pub(crate) async fn finalize_pack(
+    state: &crate::AppState,
+    app: &AppHandle,
+    instance_id: &str,
+    profile: &str,
+    optional: &[String],
+    experimental: bool,
+) -> Result<PackRequirements> {
+    let instance = state.store.instance(instance_id)?;
+    let bundle = bundle()?;
+    if !supports(&bundle, &instance) {
+        return Ok(PackRequirements::default());
+    }
+    let flat = flatten(&bundle, profile)?;
+    let optional = sanitize_optional(optional, &optional_slugs(&bundle));
+    let (selected, _) = select_entries(&flat, &optional, experimental);
+    let overrides = selection_overrides(&selected);
+    let game_dir = state.store.game_dir(instance_id);
+    let instance_dir = state.store.instance_dir(instance_id);
+    let mut requirements = PackRequirements::default();
+    let mut fresh_files: HashSet<String> = HashSet::new();
+    let metas = crate::content_meta::entries(&instance_dir, "mods");
+    let index = jar_mod_ids(&game_dir);
+    let pinned_file = |version_id: &str| {
+        metas
+            .iter()
+            .find(|(file, meta)| {
+                meta.version_id == version_id
+                    && crate::content_meta::exists(&instance_dir, "mods", file)
+            })
+            .map(|(file, _)| file.clone())
+    };
+
+    // 1. Versions imposées (pins) et versions déclarées par le manifeste.
+    for entry in &selected {
+        let mod_id = entry.mod_id.to_ascii_lowercase();
+        match overrides.get(&entry.slug).map(String::as_str) {
+            Some(version_id) => {
+                if let Some(file) = pinned_file(version_id) {
+                    fresh_files.insert(file);
+                    continue;
+                }
+                match install_entry(entry, instance_id, app, state, Some(version_id)).await {
+                    Ok(installed) => {
+                        fresh_files.insert(installed.file_name);
+                        requirements.repaired.push(entry.name.clone());
+                    }
+                    Err(error) if error.message.contains("déjà installé") => {
+                        if let Some(file) = pinned_file(version_id) {
+                            fresh_files.insert(file);
+                        }
+                    }
+                    Err(error) => requirements
+                        .warnings
+                        .push(format!("{} : {}", entry.name, error.message)),
+                }
+            }
+            None => {
+                let mismatch: Vec<String> = index
+                    .get(&mod_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, version)| !version_matches(version, &entry.version))
+                    .map(|(file, _)| file.clone())
+                    .collect();
+                if mismatch.is_empty() {
+                    for (file, _) in index.get(&mod_id).into_iter().flatten() {
+                        fresh_files.insert(file.clone());
+                    }
+                    continue;
+                }
+                for file in &mismatch {
+                    crate::content_meta::remove(&instance_dir, "mods", file);
+                }
+                if let Err(error) = disable_jars(&game_dir, &mismatch) {
+                    tracing::warn!("Retrait des versions obsolètes ignoré : {error}");
+                }
+                match install_entry(entry, instance_id, app, state, None).await {
+                    Ok(installed) => {
+                        fresh_files.insert(installed.file_name);
+                        requirements.repaired.push(entry.name.clone());
+                    }
+                    Err(error) if error.message.contains("déjà installé") => {}
+                    Err(error) => requirements
+                        .warnings
+                        .push(format!("{} : {}", entry.name, error.message)),
+                }
+            }
+        }
+    }
+
+    dedupe_pack_jars(&game_dir, &selected, &fresh_files, &mut requirements);
+    apply_requirements(
+        state,
+        instance,
+        &bundle,
+        &selected,
+        &game_dir,
+        &mut requirements,
+    )
+    .await?;
+    Ok(requirements)
+}
+
+/// Un seul jar par mod du pack : les doublons partent dans `mods-disabled/`.
+fn dedupe_pack_jars(
+    game_dir: &Path,
+    selected: &[&Entry],
+    fresh_files: &HashSet<String>,
+    requirements: &mut PackRequirements,
+) {
+    let index = jar_mod_ids(game_dir);
+    let mut extras: Vec<String> = Vec::new();
+    for entry in selected {
+        let Some(jars) = index.get(&entry.mod_id.to_ascii_lowercase()) else {
+            continue;
+        };
+        let names: Vec<String> = jars.iter().map(|(file, _)| file.clone()).collect();
+        if names.len() <= 1 {
+            continue;
+        }
+        let version_of = |wanted: &str| {
+            jars.iter()
+                .find(|(file, _)| file == wanted)
+                .map(|(_, version)| version.as_str())
+                .unwrap_or("")
+        };
+        let keep = names
+            .iter()
+            .find(|file| fresh_files.contains(*file))
+            .or_else(|| {
+                names
+                    .iter()
+                    .find(|file| version_matches(version_of(file), &entry.version))
+            })
+            .unwrap_or(&names[0])
+            .clone();
+        for file in names {
+            if file != keep && !extras.contains(&file) {
+                extras.push(file);
+            }
+        }
+    }
+    if extras.is_empty() {
+        return;
+    }
+    match disable_jars(game_dir, &extras) {
+        Ok(()) => requirements.deduplicated = extras,
+        Err(error) => {
+            tracing::warn!("Dédoublonnage des mods ignoré : {error}");
+            requirements
+                .warnings
+                .push(format!("Doublons non déplacés : {error}"));
+        }
+    }
+}
+
+/// Relève Fabric Loader et Java au minimum exigé par le manifeste et les jars.
+async fn apply_requirements(
+    state: &crate::AppState,
+    instance: Instance,
+    bundle: &Bundle,
+    selected: &[&Entry],
+    game_dir: &Path,
+    requirements: &mut PackRequirements,
+) -> Result<()> {
+    let (jar_loader, jar_java) = jar_requirements(game_dir);
+    let required_loader = max_parts(
+        bundle.min_loader.as_deref().and_then(version_parts_opt),
+        jar_loader,
+    );
+    let default_java = crate::modules::default_java_major(&instance.version_id);
+    let manifest_java = selected
+        .iter()
+        .filter_map(|entry| entry.min_java)
+        .max()
+        .map(u64::from)
+        .unwrap_or(0);
+    let required_java = default_java.max(jar_java.unwrap_or(0)).max(manifest_java);
+    let mut instance = instance;
+    requirements.loader_before = instance.loader_version.clone();
+    requirements.loader_required = required_loader.as_ref().map(|parts| format_parts(parts));
+    requirements.java_before = Some(instance.java_major.unwrap_or(default_java as u32));
+    requirements.java_required = Some(required_java as u32);
+    if instance.loader == Loader::Fabric {
+        if let Some(required) = &required_loader {
+            let current = instance.loader_version.clone().unwrap_or_default();
+            if current.is_empty() || !version_at_least(&current, required) {
+                match upgrade_loader(state, &instance, required).await {
+                    Ok(version) => instance.loader_version = Some(version),
+                    Err(error) => requirements
+                        .warnings
+                        .push(format!("Fabric Loader non mis à jour : {}", error.message)),
+                }
+            }
+        }
+    }
+    if u64::from(instance.java_major.unwrap_or(default_java as u32)) < required_java {
+        if instance.java_path.is_some() {
+            requirements.warnings.push(format!(
+                "Java personnalisé trop ancien : Java {required_java} requis par les mods installés."
+            ));
+        } else {
+            instance.java_major = Some(required_java as u32);
+        }
+    }
+    requirements.loader_after = instance.loader_version.clone();
+    requirements.java_after = Some(instance.java_major.unwrap_or(default_java as u32));
+    let mut instances = state.store.instances()?;
+    if let Some(stored) = instances.iter_mut().find(|item| item.id == instance.id) {
+        stored.loader_version = instance.loader_version.clone();
+        stored.java_major = instance.java_major;
+        state.store.save_instances(&instances)?;
+    }
+    Ok(())
 }
 
 /// Fichiers de `mods/` contenant au moins un mod écarté.
@@ -1120,7 +1667,11 @@ pub async fn install_perf_bundle(
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<InstallReport> {
-    install_profile(&id, &profile, &optional, experimental, app, &state).await
+    let mut report =
+        install_profile(&id, &profile, &optional, experimental, app.clone(), &state).await?;
+    report.requirements =
+        Some(finalize_pack(&state, &app, &id, &profile, &optional, experimental).await?);
+    Ok(report)
 }
 
 /// Transforme une instance existante en instance XalPackPerf : clone optionnel,
@@ -1201,8 +1752,15 @@ pub async fn convert_instance_to_perf(
     disable_jars(&game_dir, &jars)?;
     emit_progress(&app, "Mise à l'écart des mods incompatibles", 1, 1);
 
-    let report =
-        install_profile(&target.id, &profile, &optional, experimental, app.clone(), &state).await?;
+    let report = install_profile(
+        &target.id,
+        &profile,
+        &optional,
+        experimental,
+        app.clone(),
+        &state,
+    )
+    .await?;
 
     emit_progress(&app, "Application des réglages", 0, 1);
     let mut instance = target;
@@ -1216,7 +1774,7 @@ pub async fn convert_instance_to_perf(
         if graphics::supports_vulkan(&instance.version_id) || xalvulkan {
             instance.graphics_mode = GraphicsMode::Vulkan;
         }
-        instance.perf_profile = Some(profile);
+        instance.perf_profile = Some(profile.clone());
     }
     instance.perf_optional = selected_optional;
     instance.perf_experimental = experimental;
@@ -1226,6 +1784,19 @@ pub async fn convert_instance_to_perf(
         state.store.save_instances(&instances)?;
     }
     emit_progress(&app, "Application des réglages", 1, 1);
+    let requirements = finalize_pack(
+        &state,
+        &app,
+        &instance.id,
+        &instance
+            .perf_profile
+            .clone()
+            .unwrap_or_else(|| profile.clone()),
+        &instance.perf_optional.clone(),
+        experimental,
+    )
+    .await?;
+    let instance = state.store.instance(&instance.id)?;
 
     let mut disabled_files = jars;
     disabled_files.extend(report.disabled.iter().cloned());
@@ -1242,6 +1813,7 @@ pub async fn convert_instance_to_perf(
         conflicts: report.conflicts,
         warnings: report.warnings,
         backup: backup_name,
+        requirements: Some(requirements),
     })
 }
 
@@ -1302,12 +1874,19 @@ pub async fn create_perf_instance(
     let mut instance = crate::instances::create_instance_in_store(input, &state.store)?;
     emit_progress(&app, "Création de l'instance", 1, 1);
 
-    let report =
-        install_profile(&instance.id, &profile, &optional, experimental, app.clone(), &state).await?;
+    let report = install_profile(
+        &instance.id,
+        &profile,
+        &optional,
+        experimental,
+        app.clone(),
+        &state,
+    )
+    .await?;
 
     emit_progress(&app, "Application des réglages", 0, 1);
     instance.modules.performance = true;
-    instance.perf_profile = Some(profile);
+    instance.perf_profile = Some(profile.clone());
     instance.perf_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
     instance.perf_experimental = experimental;
     let xalvulkan = report
@@ -1323,6 +1902,19 @@ pub async fn create_perf_instance(
         state.store.save_instances(&instances)?;
     }
     emit_progress(&app, "Application des réglages", 1, 1);
+    let requirements = finalize_pack(
+        &state,
+        &app,
+        &instance.id,
+        &instance
+            .perf_profile
+            .clone()
+            .unwrap_or_else(|| profile.clone()),
+        &instance.perf_optional.clone(),
+        experimental,
+    )
+    .await?;
+    let instance = state.store.instance(&instance.id)?;
 
     Ok(ConvertReport {
         instance,
@@ -1336,6 +1928,7 @@ pub async fn create_perf_instance(
         conflicts: report.conflicts,
         warnings: report.warnings,
         backup: None,
+        requirements: Some(requirements),
     })
 }
 
@@ -1361,11 +1954,39 @@ pub fn open_perf_local_dir(id: String, state: tauri::State<'_, crate::AppState>)
 #[cfg(test)]
 mod tests {
     use super::{
-        breaks_conflicts, bundle, cleanup_disabled_duplicates, disable_conflicting_entries,
-        disable_jars, excluded_jar_files, filter_excluded, find_local_jar, flatten, is_installed,
-        local_dir, matches_local_jar, pack_mod_ids, sanitize_optional, select_entries,
-        selection_overrides, Entry,
+        breaks_conflicts, bundle, check_requirements, cleanup_disabled_duplicates,
+        dedupe_pack_jars, disable_conflicting_entries, disable_jars, excluded_jar_files,
+        filter_excluded, find_local_jar, flatten, is_installed, jar_requirements, local_dir,
+        matches_local_jar, pack_mod_ids, pinned_mods, requirement_bound, sanitize_optional,
+        select_entries, selection_overrides, version_at_least, version_matches, version_parts,
+        Entry, PackRequirements,
     };
+
+    fn test_instance(
+        loader_version: &str,
+        java_major: Option<u32>,
+        optional: &[&str],
+    ) -> crate::models::Instance {
+        serde_json::from_value(serde_json::json!({
+            "id": "i",
+            "name": "n",
+            "versionId": "1.21.11",
+            "loader": "fabric",
+            "loaderVersion": loader_version,
+            "color": "#fff",
+            "memoryMin": 512,
+            "memoryMax": 4096,
+            "resolutionWidth": 1280,
+            "resolutionHeight": 720,
+            "fullscreen": false,
+            "closeOnLaunch": false,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "javaMajor": java_major,
+            "perfProfile": "vulkan",
+            "perfOptional": optional,
+        }))
+        .unwrap()
+    }
 
     fn write_mod_jar(path: &std::path::Path, body: &str) {
         use std::io::Write;
@@ -1383,7 +2004,10 @@ mod tests {
         assert!(bundle.minecraft.iter().any(|version| version == "1.21.11"));
         let flat = flatten(&bundle, "vulkan").unwrap();
         assert!(flat.required.iter().any(|entry| entry.slug == "sodium"));
-        assert!(flat.experimental.iter().any(|entry| entry.slug == "c2me-fabric"));
+        assert!(flat
+            .experimental
+            .iter()
+            .any(|entry| entry.slug == "c2me-fabric"));
         // Le profil shaders hérite du profil Vulkan et ajoute Iris.
         let shaders = flatten(&bundle, "vulkan-shaders").unwrap();
         assert!(shaders.required.iter().any(|entry| entry.slug == "sodium"));
@@ -1438,6 +2062,7 @@ mod tests {
             provider: "modrinth".into(),
             version_id: None,
             pins: std::collections::HashMap::new(),
+            min_java: None,
             conflicts: Vec::new(),
         };
         let ids: std::collections::HashSet<String> =
@@ -1469,6 +2094,7 @@ mod tests {
             provider: "modrinth".into(),
             version_id: None,
             pins: std::collections::HashMap::new(),
+            min_java: None,
             conflicts: Vec::new(),
         };
         let empty = std::collections::HashSet::new();
@@ -1500,7 +2126,11 @@ mod tests {
             .expect("Cull Fewer Leaves doit être optionnel");
         assert_eq!(cull.mod_id, "cull-fewer-leaves");
         for entry in bundle.local {
-            assert!(!entry.repo.trim().is_empty(), "{} doit avoir un dépôt GitHub", entry.name);
+            assert!(
+                !entry.repo.trim().is_empty(),
+                "{} doit avoir un dépôt GitHub",
+                entry.name
+            );
         }
     }
 
@@ -1569,8 +2199,10 @@ mod tests {
             let mut zip = zip::ZipWriter::new(writer);
             zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
                 .unwrap();
-            zip.write_all(format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1.0"}}"#).as_bytes())
-                .unwrap();
+            zip.write_all(
+                format!(r#"{{"schemaVersion":1,"id":"{id}","version":"1.0"}}"#).as_bytes(),
+            )
+            .unwrap();
             zip.finish().unwrap();
         };
         write_jar(&mods_dir.join("sodium-fabric-0.8.15.jar"), "sodium");
@@ -1614,7 +2246,10 @@ mod tests {
         assert_eq!(files, vec!["voxy-0.4.0.jar".to_string()]);
         disable_jars(&game_dir, &files).unwrap();
         assert!(!voxy.exists());
-        assert!(game_dir.join("mods-disabled").join("voxy-0.4.0.jar").is_file());
+        assert!(game_dir
+            .join("mods-disabled")
+            .join("voxy-0.4.0.jar")
+            .is_file());
         assert!(lithium.is_file());
     }
 
@@ -1651,7 +2286,9 @@ mod tests {
     #[test]
     fn sanitizes_unknown_or_duplicate_optional_slugs() {
         let known: std::collections::HashSet<String> =
-            ["moreculling".to_string(), "debugify".to_string()].into_iter().collect();
+            ["moreculling".to_string(), "debugify".to_string()]
+                .into_iter()
+                .collect();
         let selected = sanitize_optional(
             &[
                 "moreculling".to_string(),
@@ -1661,7 +2298,10 @@ mod tests {
             ],
             &known,
         );
-        assert_eq!(selected, vec!["moreculling".to_string(), "debugify".to_string()]);
+        assert_eq!(
+            selected,
+            vec!["moreculling".to_string(), "debugify".to_string()]
+        );
     }
 
     #[test]
@@ -1680,13 +2320,20 @@ mod tests {
         );
 
         let moved = disable_conflicting_entries(&game_dir, &["cull-fewer-leaves".to_string()]);
-        assert_eq!(moved, vec!["cull-fewer-leaves-1.1.2+1.21.11-fabric.jar".to_string()]);
-        assert!(!mods_dir.join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar").exists());
+        assert_eq!(
+            moved,
+            vec!["cull-fewer-leaves-1.1.2+1.21.11-fabric.jar".to_string()]
+        );
+        assert!(!mods_dir
+            .join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar")
+            .exists());
         assert!(game_dir
             .join("mods-disabled")
             .join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar")
             .is_file());
-        assert!(mods_dir.join("moreculling-fabric-1.21.11-1.6.2.jar").is_file());
+        assert!(mods_dir
+            .join("moreculling-fabric-1.21.11-1.6.2.jar")
+            .is_file());
     }
 
     #[test]
@@ -1725,7 +2372,10 @@ mod tests {
             .find(|entry| entry.slug == "voxy")
             .expect("Voxy doit être optionnel");
         assert_eq!(voxy.version_id.as_deref(), Some("H3w2nVdU"));
-        assert_eq!(voxy.pins.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+        assert_eq!(
+            voxy.pins.get("sodium").map(String::as_str),
+            Some("NFkjnzWE")
+        );
         assert_eq!(
             voxy.pins.get("sodium-extra").map(String::as_str),
             Some("zmsIDdn6")
@@ -1735,7 +2385,10 @@ mod tests {
         let (selected, _) = select_entries(&flat, &both, false);
         let overrides = selection_overrides(&selected);
         assert_eq!(overrides.get("voxy").map(String::as_str), Some("H3w2nVdU"));
-        assert_eq!(overrides.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+        assert_eq!(
+            overrides.get("sodium").map(String::as_str),
+            Some("NFkjnzWE")
+        );
         assert_eq!(
             overrides.get("sodium-extra").map(String::as_str),
             Some("zmsIDdn6")
@@ -1757,5 +2410,124 @@ mod tests {
         assert!(instance.perf_optional.is_empty());
         assert!(!instance.perf_experimental);
         assert_eq!(instance.perf_profile.as_deref(), Some("vulkan"));
+    }
+
+    #[test]
+    fn manifest_declares_minimum_loader_and_java() {
+        let bundle = bundle().unwrap();
+        assert_eq!(bundle.min_loader.as_deref(), Some("0.20.1"));
+        let flat = flatten(&bundle, "vulkan").unwrap();
+        let c2me = flat
+            .experimental
+            .iter()
+            .find(|entry| entry.slug == "c2me-fabric")
+            .expect("C2ME doit être expérimental");
+        assert_eq!(c2me.min_java, Some(25));
+    }
+
+    #[test]
+    fn compares_versions_and_requirements() {
+        assert!(version_at_least("0.20.1", &version_parts("0.20.0")));
+        assert!(!version_at_least("0.19.3", &version_parts("0.20.1")));
+        assert!(version_at_least("0.20.0", &version_parts("0.20")));
+        assert_eq!(
+            requirement_bound(&serde_json::json!(">=0.20.0")),
+            Some(vec![0, 20, 0])
+        );
+        assert_eq!(
+            requirement_bound(&serde_json::json!([">=21", "<25"])),
+            Some(vec![21])
+        );
+        assert_eq!(requirement_bound(&serde_json::json!("*")), None);
+        assert!(version_matches(
+            "0.2.0+beta.7.228+1.21.11",
+            "0.2.0+beta.7.228"
+        ));
+        assert!(!version_matches("0.8.14+mc1.21.11", "0.8.15+mc1.21.11"));
+    }
+
+    #[test]
+    fn reads_requirements_from_installed_jars() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        write_mod_jar(
+            &mods.join("xalvulkan-0.11.1+1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"xalvulkan","version":"0.11.1+1.21.11","depends":{"fabricloader":">=0.20.0","java":">=21"}}"#,
+        );
+        write_mod_jar(
+            &mods.join("c2me-0.4.0-alpha.0.28+1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"c2me","version":"0.4.0-alpha.0.28+1.21.11","depends":{"fabricloader":">=0.19.5","java":">=25"}}"#,
+        );
+        let (loader, java) = jar_requirements(directory.path());
+        assert_eq!(loader, Some(vec![0, 20, 0]));
+        assert_eq!(java, Some(25));
+    }
+
+    #[test]
+    fn check_requirements_rejects_outdated_loader_and_java() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        write_mod_jar(
+            &mods.join("xalvulkan-0.11.1+1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"xalvulkan","version":"0.11.1+1.21.11","depends":{"fabricloader":">=0.20.0","java":">=25"}}"#,
+        );
+        let old = test_instance("0.19.3", Some(21), &[]);
+        assert!(check_requirements(&old, directory.path(), 21).is_err());
+        let fixed = test_instance("0.20.1", Some(25), &[]);
+        assert!(check_requirements(&fixed, directory.path(), 25).is_ok());
+    }
+
+    #[test]
+    fn pins_sodium_when_voxy_is_selected() {
+        let with_voxy = test_instance("0.20.1", None, &["voxy"]);
+        let pinned = pinned_mods(&with_voxy);
+        assert_eq!(pinned.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+        assert_eq!(
+            pinned.get("sodium-extra").map(String::as_str),
+            Some("zmsIDdn6")
+        );
+        let without = test_instance("0.20.1", None, &[]);
+        assert!(pinned_mods(&without).is_empty());
+    }
+
+    #[test]
+    fn duplicate_pack_jars_are_moved_to_mods_disabled() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        write_mod_jar(
+            &mods.join("sodium-fabric-0.8.12+mc1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"sodium","version":"0.8.12+mc1.21.11"}"#,
+        );
+        write_mod_jar(
+            &mods.join("sodium-fabric-0.8.14+mc1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"sodium","version":"0.8.14+mc1.21.11"}"#,
+        );
+        let bundle = bundle().unwrap();
+        let flat = flatten(&bundle, "vulkan").unwrap();
+        let sodium = flat
+            .required
+            .iter()
+            .find(|entry| entry.slug == "sodium")
+            .unwrap();
+        let fresh: std::collections::HashSet<String> =
+            ["sodium-fabric-0.8.12+mc1.21.11.jar".to_string()]
+                .into_iter()
+                .collect();
+        let mut requirements = PackRequirements::default();
+        dedupe_pack_jars(directory.path(), &[sodium], &fresh, &mut requirements);
+        assert_eq!(
+            requirements.deduplicated,
+            vec!["sodium-fabric-0.8.14+mc1.21.11.jar".to_string()]
+        );
+        assert!(mods.join("sodium-fabric-0.8.12+mc1.21.11.jar").is_file());
+        assert!(!mods.join("sodium-fabric-0.8.14+mc1.21.11.jar").exists());
+        assert!(directory
+            .path()
+            .join("mods-disabled")
+            .join("sodium-fabric-0.8.14+mc1.21.11.jar")
+            .is_file());
     }
 }

@@ -564,6 +564,23 @@ export interface PerfBundleInfo {
   selectedProfile: string | null;
   selectedOptional: string[];
   selectedExperimental: boolean;
+  loaderVersion: string | null;
+  minLoader: string | null;
+  loaderOk: boolean;
+  requiredJava: number;
+  javaOk: boolean;
+}
+
+export interface PerfBundleRequirements {
+  loaderBefore: string | null;
+  loaderAfter: string | null;
+  loaderRequired: string | null;
+  javaBefore: number | null;
+  javaAfter: number | null;
+  javaRequired: number | null;
+  repaired: string[];
+  deduplicated: string[];
+  warnings: string[];
 }
 
 export interface PerfBundleReport {
@@ -574,6 +591,7 @@ export interface PerfBundleReport {
   localMissing: string[];
   conflicts: string[];
   warnings: string[];
+  requirements: PerfBundleRequirements | null;
 }
 
 export interface PerfBundleConvertReport extends PerfBundleReport {

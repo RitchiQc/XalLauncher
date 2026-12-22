@@ -69,6 +69,11 @@ function makeInfo(overrides: Partial<PerfBundleInfo> = {}): PerfBundleInfo {
     selectedProfile: null,
     selectedOptional: [],
     selectedExperimental: false,
+    loaderVersion: "0.20.1",
+    minLoader: "0.20.1",
+    loaderOk: true,
+    requiredJava: 21,
+    javaOk: true,
     ...overrides,
   };
 }
@@ -86,6 +91,17 @@ function makeReport(overrides: Partial<PerfBundleConvertReport> = {}): PerfBundl
     conflicts: [],
     warnings: [],
     backup: null,
+    requirements: {
+      loaderBefore: "0.20.1",
+      loaderAfter: "0.20.1",
+      loaderRequired: "0.20.1",
+      javaBefore: 21,
+      javaAfter: 21,
+      javaRequired: 21,
+      repaired: [],
+      deduplicated: [],
+      warnings: [],
+    },
     ...overrides,
   };
 }
@@ -191,5 +207,42 @@ describe("PerfBundlePanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Convertir en XalPackPerf" }));
     expect(await screen.findByText("Écartés (incompatibles) : cull-fewer-leaves")).toBeInTheDocument();
     expect(screen.getByText(/Conflits détectés :/)).toBeInTheDocument();
+  });
+
+  it("signale les prérequis du pack à corriger avant conversion", async () => {
+    mocks.perfBundleInfo.mockResolvedValue(makeInfo({
+      loaderVersion: "0.19.3",
+      minLoader: "0.20.1",
+      loaderOk: false,
+      requiredJava: 25,
+      javaOk: false,
+    }));
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    expect(await screen.findByText(/Fabric Loader 0.20.1 requis/)).toBeInTheDocument();
+    expect(screen.getByText(/Java 25 requis/)).toBeInTheDocument();
+  });
+
+  it("affiche les prérequis relevés et les versions réparées après conversion", async () => {
+    mocks.convertInstanceToPerf.mockResolvedValue(makeReport({
+      requirements: {
+        loaderBefore: "0.19.3",
+        loaderAfter: "0.20.1",
+        loaderRequired: "0.20.1",
+        javaBefore: 21,
+        javaAfter: 25,
+        javaRequired: 25,
+        repaired: ["Sodium", "Sodium Extra"],
+        deduplicated: ["sodium-fabric-0.8.14+mc1.21.11.jar"],
+        warnings: [],
+      },
+    }));
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Convertir en XalPackPerf" }));
+    expect(await screen.findByText("Fabric Loader mis à jour : 0.19.3 → 0.20.1")).toBeInTheDocument();
+    expect(screen.getByText(/Java passé à 25/)).toBeInTheDocument();
+    expect(screen.getByText("Versions du pack réparées : Sodium, Sodium Extra")).toBeInTheDocument();
+    expect(screen.getByText(/Doublons écartés vers mods-disabled/)).toBeInTheDocument();
   });
 });

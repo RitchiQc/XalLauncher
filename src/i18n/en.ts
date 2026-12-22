@@ -237,6 +237,7 @@ export const en: Record<MessageKey, string> = {
   "content.skip.providerError": "provider error",
   "content.skip.noCompatibleVersion": "no compatible version",
   "content.skip.limit": "check limit reached",
+  "content.skip.pinnedByPack": "version pinned by the performance pack ({version})",
 
   "skin.title": "Skin",
   "skin.description": "Upload an official PNG skin or return to the account's default skin.",
@@ -559,4 +560,11 @@ export const en: Record<MessageKey, string> = {
   "perf.createName": "Instance name",
   "perf.createSubmit": "Create and install the pack",
   "perf.created": "XalPackPerf instance created",
+  "perf.loaderRequired": "Fabric Loader {required} required by the installed mods (instance on {current}): re-run the pack installation or edit the instance.",
+  "perf.javaRequired": "Java {required} required by the installed mods: installing the pack sets the Java version automatically.",
+  "perf.loaderUpgraded": "Fabric Loader upgraded: {before} → {after}",
+  "perf.javaRaised": "Java switched to {after} (required by the installed mods, was {before})",
+  "perf.repairedReport": "Pack versions repaired: {mods}",
+  "perf.deduplicatedReport": "Duplicates moved to mods-disabled: {files}",
+  "perf.requirementsWarning": "Requirements: {warnings}",
 };

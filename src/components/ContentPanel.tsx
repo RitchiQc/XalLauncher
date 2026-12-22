@@ -234,6 +234,7 @@ export function ContentPanel({ instance, kind }: { instance: Instance; kind: "mo
       : item.reason === "unsupportedProvider" ? t("content.skip.unsupportedProvider")
       : item.reason === "providerError" ? t("content.skip.providerError")
       : item.reason === "noCompatibleVersion" ? t("content.skip.noCompatibleVersion")
+      : item.reason === "pinnedByPack" ? t("content.skip.pinnedByPack", { version: item.message ?? "" })
       : item.reason === "limit" ? t("content.skip.limit")
       : item.reason;
     return item.fileName ? `${item.fileName} — ${label}` : label;

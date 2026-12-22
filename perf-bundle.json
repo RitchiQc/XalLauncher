@@ -3,6 +3,7 @@
   "id": "xal-performance",
   "minecraft": ["1.21.11"],
   "loader": "fabric",
+  "min_loader": "0.20.1",
   "profiles": [
     {
       "key": "vulkan",
@@ -32,10 +33,10 @@
         { "slug": "threadtweak", "mod_id": "threadtweak", "name": "ThreadTweak", "version": "0.1.8+mc1.21.11" },
         { "slug": "continuity", "mod_id": "continuity", "name": "Continuity", "version": "3.0.1-beta.1+1.21.11", "note": "Textures connectées" },
         { "slug": "3dskinlayers", "mod_id": "skinlayers3d", "name": "3D Skin Layers", "version": "1.12.0+mc1.21.11", "note": "Calques de peau 3D" },
-        { "slug": "voxy", "mod_id": "voxy", "name": "Voxy", "version": "0.2.16-beta", "version_id": "H3w2nVdU", "pins": { "sodium": "NFkjnzWE", "sodium-extra": "zmsIDdn6" }, "note": "LoD extrême (OpenGL 4.6) — compatible Vulkan via XalVulkan (rendu OpenGL interne). Impose Sodium 0.8.12 et Sodium Extra 0.9.1." }
+        { "slug": "voxy", "mod_id": "voxy", "name": "Voxy", "version": "0.2.16-beta", "version_id": "H3w2nVdU", "pins": { "sodium": "NFkjnzWE", "sodium-extra": "zmsIDdn6" }, "note": "LoD extrême (OpenGL 4.6) — compatible Vulkan via XalVulkan (rendu OpenGL interne). Impose Sodium 0.8.12 et Sodium Extra 0.9.1 ; exige Fabric Loader 0.20.1+." }
       ],
       "experimental": [
-        { "slug": "c2me-fabric", "mod_id": "c2me", "name": "C2ME", "version": "0.4.0-alpha.0.28+1.21.11", "note": "Alpha : génération de chunks parallèle" },
+        { "slug": "c2me-fabric", "mod_id": "c2me", "name": "C2ME", "version": "0.4.0-alpha.0.28+1.21.11", "min_java": 25, "note": "Alpha : génération de chunks parallèle (exige Java 25 : bascule automatique)" },
         { "slug": "scalablelux", "mod_id": "scalablelux", "name": "ScalableLux", "version": "0.3.0-alpha.0.3+1.21.11", "note": "Alpha : moteur de lumière" }
       ]
     },

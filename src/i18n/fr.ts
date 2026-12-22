@@ -235,6 +235,7 @@ export const fr = {
   "content.skip.providerError": "erreur du fournisseur",
   "content.skip.noCompatibleVersion": "aucune version compatible",
   "content.skip.limit": "limite de vérification atteinte",
+  "content.skip.pinnedByPack": "version imposée par le pack performance ({version})",
 
   "skin.title": "Skin",
   "skin.description": "Importez un skin PNG officiel ou revenez au skin par défaut du compte.",
@@ -557,4 +558,11 @@ export const fr = {
   "perf.createName": "Nom de l'instance",
   "perf.createSubmit": "Créer et installer le pack",
   "perf.created": "Instance XalPackPerf créée",
+  "perf.loaderRequired": "Fabric Loader {required} requis par les mods installés (instance en {current}) : relancez l'installation du pack ou modifiez l'instance.",
+  "perf.javaRequired": "Java {required} requis par les mods installés : l'installation du pack règle la version Java automatiquement.",
+  "perf.loaderUpgraded": "Fabric Loader mis à jour : {before} → {after}",
+  "perf.javaRaised": "Java passé à {after} (requis par les mods installés, avant : {before})",
+  "perf.repairedReport": "Versions du pack réparées : {mods}",
+  "perf.deduplicatedReport": "Doublons écartés vers mods-disabled : {files}",
+  "perf.requirementsWarning": "Prérequis : {warnings}",
 } as const;

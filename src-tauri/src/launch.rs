@@ -418,8 +418,7 @@ pub(crate) const VANILLA_MAIN_CLASS: &str = "net.minecraft.client.main.Main";
 /// `-DFabricMcEmu= net.minecraft.client.main.Main`) : elle place la classe principale
 /// vanilla sur la ligne de commande du processus pour que Discord rattache la carte au
 /// jeu officiel au lieu de la traiter comme une application tierce.
-pub(crate) const DISCORD_DETECTION_ARGUMENT: &str =
-    "-DXalDiscord=net.minecraft.client.main.Main";
+pub(crate) const DISCORD_DETECTION_ARGUMENT: &str = "-DXalDiscord=net.minecraft.client.main.Main";
 
 /// Décide si la propriété de détection Discord doit être ajoutée directement à la ligne
 /// de commande. Vanilla porte déjà la classe principale ; un argument placé dans
@@ -539,6 +538,34 @@ pub(crate) fn xalvulkan_compose_flag(
     installed.then(|| "-Dxalvulkan.compose=true".to_string())
 }
 
+/// Pile native accordée à LWJGL (Kio) : le défaut de 64 Kio déborde pendant la
+/// sonde Vulkan de XalVulkan avec certains pilotes NVIDIA (« Out of stack space »).
+pub(crate) const LWJGL_STACK_KIB: u32 = 512;
+
+/// Élargit la pile native LWJGL pour tous les lancements Vulkan (composition
+/// XalVulkan ou Vulkan natif), sauf si l'utilisateur l'a déjà réglée.
+pub(crate) fn lwjgl_stack_flag(
+    version_id: &str,
+    mode: crate::models::GraphicsMode,
+    game_dir: &Path,
+    jvm: &[String],
+) -> Option<String> {
+    if mode != crate::models::GraphicsMode::Vulkan {
+        return None;
+    }
+    if jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dorg.lwjgl.system.stackSize="))
+    {
+        return None;
+    }
+    let xalvulkan = crate::graphics::read_mods(game_dir)
+        .iter()
+        .any(|module| module.id == "xalvulkan");
+    let native_vulkan = crate::graphics::supports_vulkan(version_id);
+    (xalvulkan || native_vulkan).then(|| format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}"))
+}
+
 #[tauri::command]
 pub async fn launch_instance(
     id: String,
@@ -577,6 +604,10 @@ pub async fn launch_instance(
         .as_u64()
         .unwrap_or(8);
     let java_major = instance.java_major.map(u64::from).unwrap_or(required_java);
+    // Un mod installé peut exiger un loader ou un Java plus récents : message clair
+    // plutôt que l'écran rouge de Fabric ou une erreur cryptique au démarrage.
+    let preflight_dir = state.store.game_dir(&id);
+    crate::perf_bundle::check_requirements(&instance, &preflight_dir, java_major)?;
     let java = match &instance.java_path {
         Some(path) if path.is_file() => path.clone(),
         Some(_) => {
@@ -723,6 +754,14 @@ pub async fn launch_instance(
     ) {
         jvm.push(flag);
     }
+    if let Some(flag) = lwjgl_stack_flag(
+        &instance.version_id,
+        instance.graphics_mode,
+        &game_dir,
+        &jvm,
+    ) {
+        jvm.push(flag);
+    }
     if instance.modules.branding {
         for (key, value) in [
             ("minecraft.launcher.brand", "XalLauncher"),
@@ -737,7 +776,9 @@ pub async fn launch_instance(
     // Réglages Performance : mode automatique (détecté d'après le PC) ou cases manuelles.
     let performance = crate::modules::resolve_performance_with_java(&instance, java_major);
     let performance_cores = if performance.affinity {
-        performance.affinity_cores.or(performance.affinity.then_some(performance.logical_cores))
+        performance
+            .affinity_cores
+            .or(performance.affinity.then_some(performance.logical_cores))
     } else {
         None
     };
@@ -1215,9 +1256,9 @@ pub async fn read_instance_log(
 #[cfg(test)]
 mod tests {
     use super::{
-        ignore_game_jar, needs_discord_hint, quick_play_supported, rules_allow, server_arguments,
-        substitute, validate_artifact_path, xalvulkan_compose_flag, DISCORD_DETECTION_ARGUMENT,
-        VANILLA_MAIN_CLASS,
+        ignore_game_jar, lwjgl_stack_flag, needs_discord_hint, quick_play_supported, rules_allow,
+        server_arguments, substitute, validate_artifact_path, xalvulkan_compose_flag,
+        DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
     };
     use crate::models::GraphicsMode;
     use serde_json::json;
@@ -1318,7 +1359,10 @@ mod tests {
             "cpw.mods.bootstraplauncher.BootstrapLauncher",
             &neoforge
         ));
-        assert!(needs_discord_hint("net.minecraft.launchwrapper.Launch", &[]));
+        assert!(needs_discord_hint(
+            "net.minecraft.launchwrapper.Launch",
+            &[]
+        ));
     }
 
     #[test]
@@ -1361,6 +1405,45 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(
             xalvulkan_compose_flag("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn raises_the_lwjgl_stack_for_vulkan_launches() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        let file = fs::File::create(mods.join("xalvulkan-0.11.1+1.21.11.jar")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"schemaVersion":1,"id":"xalvulkan","version":"0.11.1+1.21.11"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+
+        let expected = format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}");
+        assert_eq!(
+            lwjgl_stack_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &[]).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            lwjgl_stack_flag("1.21.11", GraphicsMode::Auto, directory.path(), &[]),
+            None
+        );
+        let fixed = vec!["-Dorg.lwjgl.system.stackSize=256".to_string()];
+        assert_eq!(
+            lwjgl_stack_flag("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed),
+            None
+        );
+        // Vulkan natif de Minecraft 26.2+, même sans XalVulkan.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            lwjgl_stack_flag("26.2", GraphicsMode::Vulkan, empty.path(), &[]).as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            lwjgl_stack_flag("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]),
             None
         );
     }

@@ -281,6 +281,11 @@ async fn check_modrinth_folder(
     }
     let hashes: Vec<String> = by_hash.keys().cloned().collect();
     let loaders = target_loaders(instance.loader, folder);
+    let pinned = if folder == "mods" {
+        crate::perf_bundle::pinned_mods(instance)
+    } else {
+        HashMap::new()
+    };
     for chunk in hashes.chunks(HASH_BATCH) {
         let response = state
             .client
@@ -333,6 +338,12 @@ async fn check_modrinth_folder(
                 if latest_id == candidate.metadata.version_id {
                     continue;
                 }
+                if let Some(pin) = pinned_version(state, instance_id, &candidate, &pinned) {
+                    report
+                        .skipped
+                        .push(skip(&candidate.file_name, "pinnedByPack", Some(pin)));
+                    continue;
+                }
                 let project_id = version["project_id"]
                     .as_str()
                     .unwrap_or(&candidate.metadata.project_id)
@@ -358,6 +369,26 @@ async fn check_modrinth_folder(
                 .push(skip(&candidate.file_name, "noCompatibleVersion", None));
         }
     }
+}
+
+/// Version imposée par le pack performance pour ce fichier, s'il y en a une.
+fn pinned_version(
+    state: &crate::AppState,
+    instance_id: &str,
+    candidate: &Candidate,
+    pinned: &HashMap<String, String>,
+) -> Option<String> {
+    if pinned.is_empty() {
+        return None;
+    }
+    let path = state
+        .store
+        .game_dir(instance_id)
+        .join(&candidate.folder)
+        .join(&candidate.file_name);
+    crate::graphics::read_jar_mods(&path)
+        .into_iter()
+        .find_map(|module| pinned.get(&module.id.to_ascii_lowercase()).cloned())
 }
 
 async fn check_curseforge(

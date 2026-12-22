@@ -83,7 +83,14 @@ pub fn analyze(instance_id: &str, text: &str, crash_file: Option<String>) -> Cra
     let lower = text.to_lowercase();
     let mut causes = Vec::new();
 
-    if lower.contains("outofmemoryerror") || lower.contains("java heap space") {
+    if lower.contains("out of stack space") {
+        causes.push(CrashCause {
+            id: "lwjgl_stack".into(),
+            title: "Pile native LWJGL saturée (Vulkan)".into(),
+            detail: "La pile native hors-tas de LWJGL (64 Kio par défaut) a débordé pendant l’initialisation Vulkan, fréquent avec un pilote NVIDIA. Minecraft masque ensuite l’erreur par une NullPointerException (MC-307905).".into(),
+            action: "Utilisez la dernière version de XalLauncher : elle ajoute -Dorg.lwjgl.system.stackSize=512 aux lancements Vulkan. Sinon ajoutez cet argument dans les arguments JVM de l’instance, ou passez en mode graphique OpenGL.".into(),
+        });
+    } else if lower.contains("outofmemoryerror") || lower.contains("java heap space") {
         causes.push(CrashCause {
             id: "memory".into(),
             title: "Mémoire insuffisante".into(),
@@ -301,6 +308,19 @@ mod tests {
             None,
         );
         assert!(report.causes.iter().any(|cause| cause.id == "memory"));
+        assert_eq!(report.severity, "error");
+    }
+
+    #[test]
+    fn detects_lwjgl_stack_overflow_instead_of_heap_memory() {
+        let report = analyze(
+            "instance",
+            "[XalVulkan] Vulkan indisponible : OutOfMemoryError : Out of stack space.\n\
+             java.lang.NullPointerException: Cannot invoke \"String.equals(Object)\" because the return value of \"java.lang.StackTraceElement.getFileName()\" is null",
+            None,
+        );
+        assert!(report.causes.iter().any(|cause| cause.id == "lwjgl_stack"));
+        assert!(!report.causes.iter().any(|cause| cause.id == "memory"));
         assert_eq!(report.severity, "error");
     }
 

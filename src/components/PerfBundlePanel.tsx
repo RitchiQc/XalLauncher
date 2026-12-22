@@ -5,7 +5,7 @@ import { Button, ProgressBar, Toggle } from "@/components/UI";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useLauncher } from "@/state/LauncherContext";
-import type { PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, ProgressEvent } from "@/types";
+import type { PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, PerfBundleRequirements, ProgressEvent } from "@/types";
 
 type Translate = ReturnType<typeof useI18n>["t"];
 
@@ -37,6 +37,20 @@ function ExcludedGroup({ title, excluded, t }: { title: string; excluded: PerfBu
       </li>)}
     </ul>
   </div>;
+}
+
+function RequirementsReport({ requirements, t }: { requirements: PerfBundleRequirements; t: Translate }) {
+  const { loaderBefore, loaderAfter, javaBefore, javaAfter, repaired, deduplicated, warnings } = requirements;
+  const loaderChanged = Boolean(loaderBefore && loaderAfter && loaderBefore !== loaderAfter);
+  const javaRaised = javaBefore != null && javaAfter != null && javaAfter > javaBefore;
+  if (!loaderChanged && !javaRaised && !repaired.length && !deduplicated.length && !warnings.length) return null;
+  return <>
+    {loaderChanged ? <p className="muted">{t("perf.loaderUpgraded", { before: loaderBefore ?? "", after: loaderAfter ?? "" })}</p> : null}
+    {javaRaised ? <p className="muted">{t("perf.javaRaised", { before: javaBefore ?? 0, after: javaAfter ?? 0 })}</p> : null}
+    {repaired.length ? <p className="muted">{t("perf.repairedReport", { mods: repaired.join(", ") })}</p> : null}
+    {deduplicated.length ? <p className="muted">{t("perf.deduplicatedReport", { files: deduplicated.join(", ") })}</p> : null}
+    {warnings.length ? <p className="module-warning">{t("perf.requirementsWarning", { warnings: warnings.join(" · ") })}</p> : null}
+  </>;
 }
 
 export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
@@ -166,6 +180,8 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         >{item.label}</Button>)}
       </div>
       {current ? <p className="muted">{current.description}</p> : null}
+      {!info.loaderOk && info.minLoader ? <p className="module-warning">{t("perf.loaderRequired", { required: info.minLoader, current: info.loaderVersion ?? "—" })}</p> : null}
+      {!info.javaOk ? <p className="module-warning">{t("perf.javaRequired", { required: info.requiredJava })}</p> : null}
       {needsCurseforge ? <p className="module-warning">{t("perf.needCurseforgeKey")}</p> : null}
       <Group title={t("perf.required")} entries={groups.required} t={t} />
       {groups.optional.length ? <div className="perf-group">
@@ -213,6 +229,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         label={`${packProgress.label} · ${packProgress.current}/${packProgress.total}`}
       /> : null}
       {convertReport ? <>
+        {convertReport.requirements ? <RequirementsReport requirements={convertReport.requirements} t={t} /> : null}
         <p className="muted">{t("perf.report", { installed: convertReport.installed.length, skipped: convertReport.skipped.length, failed: convertReport.failed.length })}</p>
         <p className="muted">{t("perf.localReport", { copied: convertReport.localCopied.join(", ") || "—", missing: convertReport.localMissing.join(", ") || "—" })}</p>
         {convertReport.excluded.length ? <p className="muted">{t("perf.excludedReport", { mods: convertReport.excluded.map((item) => item.name).join(", ") })}</p> : null}
