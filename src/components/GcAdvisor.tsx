@@ -7,14 +7,14 @@ import { formatGcPercent, formatMilliseconds } from "@/lib/format";
 import { dismissGcAdvice, gcAdvice } from "@/lib/gcAdvice";
 import { gcPresetInfo } from "@/lib/java";
 import { useLauncher } from "@/state/LauncherContext";
-import type { GcScanReport, Instance } from "@/types";
+import type { GcResolution, GcScanReport, Instance } from "@/types";
 
-function GcAdvice({ instance, scan, variant }: { instance: Instance; scan?: GcScanReport | null; variant: "banner" | "card" }) {
+function GcAdvice({ instance, scan, resolution, variant }: { instance: Instance; scan?: GcScanReport | null; resolution?: GcResolution | null; variant: "banner" | "card" }) {
   const { t } = useI18n();
   const { applyGcPreset } = useLauncher();
   const navigate = useNavigate();
   const [hidden, setHidden] = useState(false);
-  const advice = gcAdvice(instance, scan);
+  const advice = gcAdvice(instance, scan, resolution);
   if (!advice || hidden) return null;
   const recommended = gcPresetInfo(advice.recommended);
   const current = gcPresetInfo(advice.current);
@@ -47,13 +47,13 @@ function GcAdvice({ instance, scan, variant }: { instance: Instance; scan?: GcSc
 }
 
 export function GcAdviceBanner() {
-  const { activeInstance, gcScans } = useLauncher();
+  const { activeInstance, gcScans, gcResolutions } = useLauncher();
   const location = useLocation();
   if (!activeInstance) return null;
   if (location.pathname.startsWith("/instances/")) return null;
-  return <GcAdvice instance={activeInstance} scan={gcScans[activeInstance.id]} variant="banner" />;
+  return <GcAdvice instance={activeInstance} scan={gcScans[activeInstance.id]} resolution={gcResolutions?.[activeInstance.id]} variant="banner" />;
 }
 
-export function GcAdviceCard({ instance, scan }: { instance: Instance; scan?: GcScanReport | null }) {
-  return <GcAdvice instance={instance} scan={scan} variant="card" />;
+export function GcAdviceCard({ instance, scan, resolution }: { instance: Instance; scan?: GcScanReport | null; resolution?: GcResolution | null }) {
+  return <GcAdvice instance={instance} scan={scan} resolution={resolution} variant="card" />;
 }

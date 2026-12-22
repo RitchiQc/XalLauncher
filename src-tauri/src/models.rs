@@ -32,7 +32,7 @@ fn default_true() -> bool {
 }
 
 fn default_gc() -> String {
-    "g1".into()
+    "auto".into()
 }
 
 impl Default for ModuleState {
@@ -93,6 +93,12 @@ pub struct Instance {
     /// Profil de pack performance appliqué (`vulkan`, `vulkan-shaders`, …).
     #[serde(default)]
     pub perf_profile: Option<String>,
+    /// Mods optionnels du pack performance cochés par l'utilisateur.
+    #[serde(default)]
+    pub perf_optional: Vec<String>,
+    /// Inclure les mods expérimentaux (alpha) du pack performance.
+    #[serde(default)]
+    pub perf_experimental: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

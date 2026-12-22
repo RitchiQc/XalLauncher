@@ -498,6 +498,8 @@ mod tests {
                 last_played_at: None,
                 total_play_seconds: 0,
                 perf_profile: None,
+                perf_optional: Vec::new(),
+                perf_experimental: false,
             }])
             .unwrap();
         let game_dir = store.game_dir("instance");

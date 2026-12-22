@@ -8,7 +8,7 @@ import { inputFrom } from "@/lib/instanceInput";
 import { gcPresetInfo, javaUpgradeWarning } from "@/lib/java";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
 import { defaultModules } from "@/types";
-import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameHang, GameLog, GcPreset, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
+import type { Account, AppSettings, CrashReport, DeviceCodeEvent, GameHang, GameLog, GcPreset, GcResolution, GcScanReport, Instance, ModuleState, ProgressEvent, ServerEntry } from "@/types";
 
 const defaultSettings: AppSettings = {
   language: "fr", theme: "dark", accent: "#8b5cf6", reducedMotion: false,
@@ -33,6 +33,7 @@ type LauncherContextValue = {
   toasts: Toast[];
   crashReports: Record<string, CrashReport>;
   gcScans: Record<string, GcScanReport>;
+  gcResolutions: Record<string, GcResolution>;
   availableUpdate?: UpdateInfo;
   updatePrompt: boolean;
   updatePhase: "idle" | "downloading" | "installing";
@@ -76,6 +77,7 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [crashReports, setCrashReports] = useState<Record<string, CrashReport>>({});
   const [gcScans, setGcScans] = useState<Record<string, GcScanReport>>({});
+  const [gcResolutions, setGcResolutions] = useState<Record<string, GcResolution>>({});
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
   const [updatePrompt, setUpdatePrompt] = useState(false);
   const [updatePhase, setUpdatePhase] = useState<"idle" | "downloading" | "installing">("idle");
@@ -252,6 +254,27 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   }, [instances.length]);
 
   useEffect(() => {
+    if (!instances.length) {
+      setGcResolutions({});
+      return;
+    }
+    let active = true;
+    Promise.all(
+      instances.map((instance) =>
+        api.gcResolution(instance.id)
+          .catch(() => null)
+          .then((resolution) => ({ id: instance.id, resolution })),
+      ),
+    ).then((entries) => {
+      if (!active) return;
+      const merged: Record<string, GcResolution> = {};
+      for (const entry of entries) if (entry.resolution) merged[entry.id] = entry.resolution;
+      setGcResolutions(merged);
+    });
+    return () => { active = false; };
+  }, [instances]);
+
+  useEffect(() => {
     if (!ready || !settings.autoUpdate || updateChecked.current) return;
     updateChecked.current = true;
     void checkUpdates();
@@ -320,12 +343,12 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
     ready, settings, accounts, instances, servers,
     activeAccount: accounts.find((account) => account.id === activeAccountId),
     activeInstance: instances.find((instance) => instance.id === activeInstanceId),
-    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash, applyGcPreset,
+    activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, setSettings, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame,
     perform, notify, dismissToast, clearDeviceCode: () => setDeviceCode(undefined),
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus,
     checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate,
-  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, diagnoseCrash, applyGcPreset,
+  }), [ready, settings, accounts, instances, servers, activeAccountId, activeInstanceId, running, progress, deviceCode, logs, toasts, crashReports, gcScans, gcResolutions, diagnoseCrash, applyGcPreset,
     setActiveAccountId, setActiveInstanceId, refreshAccounts, refreshInstances, refreshServers, startGame, stopGame, perform, notify, dismissToast,
     availableUpdate, updatePrompt, updatePhase, updateProgress, updateStatus, checkUpdates, installUpdate, openUpdatePrompt, dismissUpdatePrompt, skipAvailableUpdate]);
 

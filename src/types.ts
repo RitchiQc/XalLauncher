@@ -5,7 +5,15 @@ export type Theme = "dark" | "light" | "space";
 export type SearchIndex = "relevance" | "downloads" | "follows" | "newest" | "updated";
 export type ContentProvider = "modrinth" | "horizon" | "curseforge";
 
-export type GcPreset = "g1" | "zgc" | "zgc_generational" | "shenandoah" | "shenandoah_generational";
+export type GcPreset = "auto" | "g1" | "zgc" | "zgc_generational" | "shenandoah" | "shenandoah_generational";
+
+export interface GcResolution {
+  key: GcPreset;
+  resolved: GcPreset;
+  auto: boolean;
+  javaMajor: number;
+  reasons: string[];
+}
 
 export type GraphicsMode = "auto" | "vulkan" | "opengl";
 export type GraphicsBackend = "vulkan" | "opengl";
@@ -47,7 +55,7 @@ export const defaultModules: ModuleState = {
   performancePriority: false,
   performanceEcoqos: false,
   performanceAffinity: false,
-  performanceGc: "g1",
+  performanceGc: "auto",
   performanceGcScan: true,
   autoBackup: false,
   branding: true,
@@ -204,6 +212,8 @@ export interface Instance {
   lastPlayedAt?: string;
   totalPlaySeconds: number;
   perfProfile?: string | null;
+  perfOptional?: string[];
+  perfExperimental?: boolean;
 }
 
 export interface InstanceInput {
@@ -490,6 +500,7 @@ export interface PerfBundleEntry {
   installed: boolean;
   provider: string;
   repo: string;
+  conflicts: string[];
 }
 
 export interface PerfBundleProfile {
@@ -529,6 +540,9 @@ export interface PerfBundleInfo {
   localDir: string;
   excluded: PerfBundleExcluded[];
   curseforgeReady: boolean;
+  selectedProfile: string | null;
+  selectedOptional: string[];
+  selectedExperimental: boolean;
 }
 
 export interface PerfBundleReport {
@@ -537,6 +551,8 @@ export interface PerfBundleReport {
   failed: string[];
   localCopied: string[];
   localMissing: string[];
+  conflicts: string[];
+  warnings: string[];
 }
 
 export interface PerfBundleConvertReport extends PerfBundleReport {

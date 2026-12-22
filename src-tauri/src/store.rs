@@ -31,6 +31,25 @@ impl Store {
         Ok(Self { root })
     }
 
+    /// Migration douce : l'ancien défaut (`g1`) devient le mode automatique du GC.
+    pub fn migrate_gc_default(&self) {
+        let Ok(mut instances) = self.instances() else {
+            return;
+        };
+        let mut changed = false;
+        for instance in &mut instances {
+            if instance.modules.performance_gc.trim().eq_ignore_ascii_case("g1") {
+                instance.modules.performance_gc = "auto".into();
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(error) = self.save_instances(&instances) {
+                tracing::warn!("Migration GC automatique ignorée : {error}");
+            }
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -213,5 +232,21 @@ mod tests {
         settings.download_concurrency = 12;
         store.save_settings(&settings).unwrap();
         assert_eq!(store.settings().unwrap().download_concurrency, 12);
+    }
+
+    #[test]
+    fn migrates_legacy_g1_to_auto() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store {
+            root: directory.path().to_path_buf(),
+        };
+        let raw = r##"[{"id":"i","name":"n","versionId":"1.21.11","loader":"fabric","color":"#ffffff","memoryMin":512,"memoryMax":4096,"resolutionWidth":1280,"resolutionHeight":720,"fullscreen":false,"closeOnLaunch":false,"createdAt":"2026-01-01T00:00:00Z","modules":{"performanceGc":"g1"}},{"id":"j","name":"m","versionId":"1.21.11","loader":"fabric","color":"#ffffff","memoryMin":512,"memoryMax":4096,"resolutionWidth":1280,"resolutionHeight":720,"fullscreen":false,"closeOnLaunch":false,"createdAt":"2026-01-01T00:00:00Z","modules":{"performanceGc":"zgc"}}]"##;
+        std::fs::write(directory.path().join("instances.json"), raw).unwrap();
+        store.migrate_gc_default();
+        let instances = store.instances().unwrap();
+        let migrated = instances.iter().find(|item| item.id == "i").unwrap();
+        assert_eq!(migrated.modules.performance_gc, "auto");
+        let explicit = instances.iter().find(|item| item.id == "j").unwrap();
+        assert_eq!(explicit.modules.performance_gc, "zgc");
     }
 }

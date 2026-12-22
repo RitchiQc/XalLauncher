@@ -57,6 +57,15 @@ describe("conseil GC", () => {
     expect(gcAdvice(instance(), null)).toBeNull();
   });
 
+  it("compare le GC résolu quand l’instance est en mode Automatique", () => {
+    const auto = instance({ modules: { ...defaultModules, performance: true, performanceJvm: true, performanceGc: "auto" } });
+    const resolution = { key: "auto" as const, resolved: "zgc_generational" as const, auto: true, javaMajor: 21, reasons: [] };
+    expect(gcAdvice(auto, scan(), resolution)).toBeNull();
+    const advice = gcAdvice(auto, scan({ recommendation: "shenandoah" }), resolution);
+    expect(advice?.current).toBe("zgc_generational");
+    expect(advice?.recommended).toBe("shenandoah");
+  });
+
   it("expose le gain mesuré sur une session comparable", () => {
     const advice = gcAdvice(instance(), scan({
       history: [{ preset: "zgc_generational", samples: 20, pauseAvgMs: 1, pauseMaxMs: 8, gcTimePercent: 0.4, elapsedSeconds: 300, confidence: "moyenne", finishedAt: "2026-01-03T00:00:00Z" }],

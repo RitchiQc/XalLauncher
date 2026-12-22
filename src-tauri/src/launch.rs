@@ -701,10 +701,27 @@ pub async fn launch_instance(
     } else {
         None
     };
+    let mut gc_preset_key: Option<String> = None;
     if instance.modules.performance && instance.modules.performance_jvm {
-        let preset = crate::modules::GcPreset::from_key(&instance.modules.performance_gc);
+        let requested = crate::modules::GcPreset::from_key(&instance.modules.performance_gc);
+        let preset = match requested {
+            crate::modules::GcPreset::Auto => {
+                let (resolved, reasons) = crate::modules::resolve_auto(
+                    java_major,
+                    crate::modules::auto_gc_context(instance.memory_max),
+                );
+                tracing::info!(
+                    "GC automatique : {} — {}",
+                    resolved.label(),
+                    reasons.join(" ; ")
+                );
+                resolved
+            }
+            other => other,
+        };
         preset.ensure_supported(java_major)?;
         crate::modules::apply_performance_jvm(&mut jvm, performance_cores, preset, java_major);
+        gc_preset_key = Some(preset.key().to_string());
     }
     let gc_log = if instance.modules.performance && instance.modules.performance_gc_scan {
         let path = game_dir.join("logs").join("xal-gc.log");
@@ -884,7 +901,7 @@ pub async fn launch_instance(
                 java_major,
                 cores: performance_cores,
                 heap_mb: instance.memory_max,
-                preset: instance.modules.performance_gc.clone(),
+                preset: gc_preset_key.unwrap_or_else(|| instance.modules.performance_gc.clone()),
             },
         );
     }

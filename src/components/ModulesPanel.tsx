@@ -28,7 +28,7 @@ function ModuleCard({ icon, title, description, enabled, onToggle, children }: {
 }
 
 export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSaved: () => void }) {
-  const { perform, gcScans, applyGcPreset } = useLauncher();
+  const { perform, gcScans, gcResolutions, applyGcPreset } = useLauncher();
   const { t } = useI18n();
   const [modules, setModules] = useState<ModuleState>(instance.modules ?? defaultModules);
   const [storedScan, setStoredScan] = useState<GcScanReport | null>(null);
@@ -52,8 +52,10 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
 
   const java = effectiveJava(instance);
   const scan = gcScans?.[instance.id] ?? storedScan;
+  const resolution = gcResolutions?.[instance.id];
+  const effectiveGc = modules.performanceGc === "auto" ? (resolution?.resolved ?? "auto") : modules.performanceGc;
   const recommended = scan ? gcPresetInfo(scan.recommendation) : undefined;
-  const canApplyRecommendation = Boolean(recommended && recommended.key !== modules.performanceGc && java >= recommended.minimumJava);
+  const canApplyRecommendation = Boolean(recommended && recommended.key !== effectiveGc && java >= recommended.minimumJava);
   const history = scan?.history ?? [];
   const bestRun = history.find((run) => run.samples >= 5 && run.confidence !== "faible");
   const bestPreset = scan?.bestPreset ?? bestRun?.preset;
@@ -72,7 +74,11 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
                 onChange={() => { if (!blocked) void update({ performanceGc: preset.key }); }}
                 label={preset.label}
                 disabled={blocked}
-                hint={blocked ? `Java ${preset.minimumJava}+ requis` : preset.hint}
+                hint={blocked
+                  ? `Java ${preset.minimumJava}+ requis`
+                  : preset.key === "auto" && resolution
+                    ? t("gc.autoResolved", { preset: gcPresetInfo(resolution.resolved).label })
+                    : preset.hint}
               />;
             })}
           </div>
@@ -83,7 +89,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
             return target ? <button type="button" key={preset.key} className="gc-upgrade" onClick={() => void applyGcPreset(instance.id, preset.key, { javaMajor: target })}>{t("gc.module.upgrade", { preset: preset.label, java: target })}</button> : null;
           })}
         </div>
-        <span className="module-note">Le launcher ne modifie pas options.txt : vos réglages graphiques restent les vôtres. Seuls les arguments JVM, la priorité et l’affinité sont appliqués. Le Garbage Collector choisi remplace les flags GC de vos arguments personnalisés.</span>
+        <span className="module-note">Le launcher ne modifie pas options.txt : vos réglages graphiques restent les vôtres. Seuls les arguments JVM, la priorité et l’affinité sont appliqués. En mode Automatique, le Garbage Collector est choisi selon le PC (règles Polyfrost/OneLauncher : ZGC générationnel avec Java 21+, 12 cœurs, 8 Go de heap et assez de RAM, sinon G1) ; un GC explicite dans vos arguments personnalisés reste prioritaire.</span>
 
         {scan && scan.samples > 0 ? <div id="gc-scan-card" className={scan.running ? "gc-scan running" : "gc-scan"}>
           <header><Activity size={15} /><strong>{scan.running ? "Analyse GC en direct" : "Dernière analyse GC"}</strong><small>{gcPresetInfo(scan.preset).label} · {scan.confidence}</small></header>
@@ -99,7 +105,7 @@ export function ModulesPanel({ instance, onSaved }: { instance: Instance; onSave
             <span className="muted">Comparaison des sessions</span>
             {history.map((run) => {
               const info = gcPresetInfo(run.preset);
-              const current = run.preset === modules.performanceGc;
+              const current = run.preset === effectiveGc;
               const best = run.preset === bestPreset;
               return <div key={`${run.preset}-${run.finishedAt}`} className={best ? "gc-history-row best" : "gc-history-row"}>
                 <span>{info.label}{current ? " · actuel" : ""}</span>

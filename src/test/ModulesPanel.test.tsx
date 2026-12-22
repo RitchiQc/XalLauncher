@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   updateInstance: vi.fn(),
   readGcScan: vi.fn(),
   perform: vi.fn(),
+  gcResolutions: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -15,7 +16,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 vi.mock("@/state/LauncherContext", () => ({
-  useLauncher: () => ({ perform: mocks.perform, gcScans: {} }),
+  useLauncher: () => ({ perform: mocks.perform, gcScans: {}, gcResolutions: mocks.gcResolutions }),
 }));
 
 function makeInstance(overrides: Partial<Instance> = {}): Instance {
@@ -41,19 +42,32 @@ describe("ModulesPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.readGcScan.mockResolvedValue(null);
+    mocks.gcResolutions = {};
     mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
     mocks.updateInstance.mockResolvedValue(makeInstance());
   });
 
   it("bloque les presets GC trop récents pour le Java de l’instance", async () => {
+    mocks.gcResolutions = { "instance-1": { key: "auto", resolved: "g1", auto: true, javaMajor: 8, reasons: [] } };
     renderPanel(makeInstance({ javaMajor: 8 }));
 
     await waitFor(() => expect(mocks.readGcScan).toHaveBeenCalledWith("instance-1"));
-    expect(screen.getByRole("checkbox", { name: /^G1 / })).toBeChecked();
+    const auto = screen.getByRole("checkbox", { name: /^Automatique / });
+    expect(auto).toBeChecked();
+    expect(auto).toHaveAccessibleName(/Résolu sur ce PC : G1/);
     expect(screen.getByRole("checkbox", { name: "ZGC Java 15+ requis" })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: "Shenandoah Java 15+ requis" })).toBeDisabled();
     expect(screen.getByRole("checkbox", { name: "Shenandoah générationnel Java 25+ requis" })).toBeDisabled();
     expect(screen.getAllByText("Java 15+ requis").length).toBeGreaterThan(0);
+  });
+
+  it("affiche le GC résolu sur ce PC pour le mode Automatique", async () => {
+    mocks.gcResolutions = { "instance-1": { key: "auto", resolved: "zgc_generational", auto: true, javaMajor: 21, reasons: [] } };
+    renderPanel(makeInstance({ javaMajor: 21 }));
+
+    const auto = await screen.findByRole("checkbox", { name: /^Automatique / });
+    expect(auto).toBeChecked();
+    expect(auto).toHaveAccessibleName(/Résolu sur ce PC : ZGC générationnel/);
   });
 
   it("enregistre le preset GC choisi quand Java le permet", async () => {

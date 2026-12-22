@@ -114,6 +114,8 @@ pub(crate) async fn import_pack(
         last_played_at: None,
         total_play_seconds: 0,
         perf_profile: None,
+        perf_optional: Vec::new(),
+        perf_experimental: false,
     };
     fs::write(
         store.instance_dir(&instance.id).join("modpack.json"),

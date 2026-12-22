@@ -126,6 +126,8 @@ pub(crate) fn create_instance_in_store(
         last_played_at: None,
         total_play_seconds: 0,
         perf_profile: None,
+        perf_optional: Vec::new(),
+        perf_experimental: false,
     };
     fs::create_dir_all(store.game_dir(&instance.id))?;
     let mut instances = store.instances()?;
@@ -146,13 +148,24 @@ pub fn update_instance(
         .iter_mut()
         .find(|instance| instance.id == id)
         .ok_or_else(|| AppError::new("Instance introuvable"))?;
-    let (created_at, last_played_at, total_play_seconds, icon_url, icon_file, perf_profile) = (
+    let (
+        created_at,
+        last_played_at,
+        total_play_seconds,
+        icon_url,
+        icon_file,
+        perf_profile,
+        perf_optional,
+        perf_experimental,
+    ) = (
         existing.created_at,
         existing.last_played_at,
         existing.total_play_seconds,
         existing.icon_url.clone(),
         existing.icon_file.clone(),
         existing.perf_profile.clone(),
+        existing.perf_optional.clone(),
+        existing.perf_experimental,
     );
     let loader_version = input
         .loader_version
@@ -182,6 +195,8 @@ pub fn update_instance(
         last_played_at,
         total_play_seconds,
         perf_profile,
+        perf_optional,
+        perf_experimental,
     };
     let result = existing.clone();
     state.store.save_instances(&instances)?;
@@ -556,6 +571,9 @@ mod tests {
         assert!(super::validate(&input).is_err());
 
         input.modules.performance_gc = "g1".into();
+        assert!(super::validate(&input).is_ok());
+
+        input.modules.performance_gc = "auto".into();
         assert!(super::validate(&input).is_ok());
 
         input.java_major = Some(21);

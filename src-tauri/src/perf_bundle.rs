@@ -11,7 +11,7 @@ use crate::graphics;
 use crate::models::{GraphicsMode, Instance, InstanceInput, Loader, ProgressEvent};
 use crate::providers::{curseforge, modrinth};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
@@ -64,6 +64,15 @@ pub struct Entry {
     note: String,
     #[serde(default = "default_provider")]
     provider: String,
+    /// Slugs de mods du pack incompatibles avec cette entrée (exclusivité).
+    #[serde(default)]
+    conflicts: Vec<String>,
+    /// Version Modrinth exacte à installer (épingle un mod sur une version précise).
+    #[serde(default, alias = "version_id")]
+    version_id: Option<String>,
+    /// Versions Modrinth imposées aux autres mods quand cette entrée est retenue.
+    #[serde(default)]
+    pins: HashMap<String, String>,
 }
 
 fn default_provider() -> String {
@@ -113,6 +122,8 @@ pub struct BundleEntry {
     provider: String,
     /// Dépôt GitHub source pour les jars locaux (vide pour les mods).
     repo: String,
+    /// Slugs incompatibles (exclusivité des optionnels).
+    conflicts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +148,12 @@ pub struct BundleInfo {
     excluded: Vec<graphics::ExcludedMod>,
     /// Clé CurseForge disponible pour installer les mods CurseForge du pack.
     curseforge_ready: bool,
+    /// Mods optionnels du pack cochés pour cette instance.
+    selected_optional: Vec<String>,
+    /// Mods expérimentaux (alpha) activés pour cette instance.
+    selected_experimental: bool,
+    /// Profil du pack enregistré sur l'instance (`perfProfile`).
+    selected_profile: Option<String>,
 }
 
 /// Catalogue du pack sans instance (création d'une instance XalPackPerf).
@@ -163,6 +180,10 @@ pub struct ConvertReport {
     pub excluded: Vec<graphics::ExcludedMod>,
     /// Jars déplacés vers `mods-disabled/`.
     pub disabled_files: Vec<String>,
+    /// Mods écartés car incompatibles avec un autre mod retenu.
+    pub conflicts: Vec<String>,
+    /// Conflits `breaks` détectés entre mods installés (avertissements).
+    pub warnings: Vec<String>,
     pub backup: Option<String>,
 }
 
@@ -174,6 +195,12 @@ pub struct InstallReport {
     failed: Vec<String>,
     local_copied: Vec<String>,
     local_missing: Vec<String>,
+    /// Mods écartés car incompatibles avec un autre mod retenu.
+    conflicts: Vec<String>,
+    /// Jars déplacés vers `mods-disabled/` parce qu'en conflit avec un mod retenu.
+    disabled: Vec<String>,
+    /// Conflits `breaks` détectés entre mods installés (avertissements).
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -418,6 +445,7 @@ fn build_entries(flat: &Flat, index: Option<&(HashSet<String>, Vec<String>)>) ->
                 installed: index.is_some_and(|(ids, files)| is_installed(entry, ids, files)),
                 provider: entry.provider.clone(),
                 repo: String::new(),
+                conflicts: entry.conflicts.clone(),
             });
         }
     }
@@ -456,6 +484,7 @@ pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) ->
             installed: local_installed(module, &files),
             provider: "local".to_string(),
             repo: module.repo.clone(),
+            conflicts: Vec::new(),
         })
         .collect();
     let local_dir = local_dir(state.store.root(), &instance.version_id);
@@ -478,7 +507,29 @@ pub fn perf_bundle_info(id: String, state: tauri::State<'_, crate::AppState>) ->
         curseforge_ready: crate::secrets::curseforge_key()
             .map(|key| key.is_some())
             .unwrap_or(false),
+        selected_optional: instance.perf_optional.clone(),
+        selected_experimental: instance.perf_experimental,
+        selected_profile: instance.perf_profile.clone(),
     })
+}
+
+/// Enregistre l'état On/Off des mods optionnels et expérimentaux pour une instance.
+#[tauri::command]
+pub fn set_perf_selection(
+    id: String,
+    optional: Vec<String>,
+    experimental: bool,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<()> {
+    let bundle = bundle()?;
+    let selected = sanitize_optional(&optional, &optional_slugs(&bundle));
+    let mut instances = state.store.instances()?;
+    let Some(instance) = instances.iter_mut().find(|item| item.id == id) else {
+        return Err(AppError::new("Instance introuvable"));
+    };
+    instance.perf_optional = selected;
+    instance.perf_experimental = experimental;
+    state.store.save_instances(&instances)
 }
 
 #[tauri::command]
@@ -510,15 +561,42 @@ pub fn perf_bundle_catalog(state: tauri::State<'_, crate::AppState>) -> Result<B
     })
 }
 
+/// Versions Modrinth imposées par les entrées retenues (version_id + pins).
+fn selection_overrides(selected: &[&Entry]) -> HashMap<String, String> {
+    let mut overrides: HashMap<String, String> = HashMap::new();
+    for entry in selected {
+        let pinned = entry
+            .version_id
+            .clone()
+            .or_else(|| entry.pins.get(&entry.slug).cloned());
+        if let Some(version_id) = pinned {
+            overrides.entry(entry.slug.clone()).or_insert(version_id);
+        }
+    }
+    for entry in selected {
+        for (slug, version_id) in &entry.pins {
+            overrides.entry(slug.clone()).or_insert_with(|| version_id.clone());
+        }
+    }
+    overrides
+}
+
 async fn install_entry(
     entry: &Entry,
     id: &str,
     app: &AppHandle,
     state: &crate::AppState,
+    version_id: Option<&str>,
 ) -> Result<crate::models::ContentEntry> {
     if !entry.is_curseforge() {
-        return modrinth::install_modrinth(entry.slug.clone(), id.to_string(), None, app.clone(), state)
-            .await;
+        return modrinth::install_modrinth(
+            entry.slug.clone(),
+            id.to_string(),
+            version_id.map(str::to_string),
+            app.clone(),
+            state,
+        )
+        .await;
     }
     let hit = curseforge::resolve_slug(state, &entry.slug, "mod")
         .await?
@@ -775,6 +853,160 @@ fn cleanup_disabled_duplicates(game_dir: &Path) {
     }
 }
 
+/// Slugs optionnels connus du manifeste (toutes offres de profils confondues).
+fn optional_slugs(bundle: &Bundle) -> HashSet<String> {
+    bundle
+        .profiles
+        .iter()
+        .filter_map(|profile| flatten(bundle, &profile.key).ok())
+        .flat_map(|flat| flat.optional.into_iter().map(|entry| entry.slug))
+        .collect()
+}
+
+/// Ne conserve que les slugs optionnels connus, sans doublon, dans l'ordre reçu.
+fn sanitize_optional(optional: &[String], known: &HashSet<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    optional
+        .iter()
+        .filter(|slug| known.contains(*slug) && seen.insert((*slug).clone()))
+        .cloned()
+        .collect()
+}
+
+fn declares_conflict(entry: &Entry, other: &str) -> bool {
+    entry.conflicts.iter().any(|slug| slug == other)
+}
+
+fn conflicting(first: &Entry, second: &Entry) -> bool {
+    declares_conflict(first, &second.slug) || declares_conflict(second, &first.slug)
+}
+
+/// Entrées retenues + slugs écartés pour cause de conflit déclaré.
+/// Entre deux mods en conflit, on conserve celui qui **ne déclare pas** le `breaks`
+/// (ex. More Culling face à Cull Fewer Leaves qui déclare `breaks: moreculling *`).
+fn select_entries<'a>(
+    flat: &'a Flat,
+    optional: &[String],
+    experimental: bool,
+) -> (Vec<&'a Entry>, Vec<String>) {
+    let mut candidates: Vec<&Entry> = flat.required.iter().collect();
+    for entry in &flat.optional {
+        if optional.iter().any(|slug| slug == &entry.slug) {
+            candidates.push(entry);
+        }
+    }
+    if experimental {
+        for entry in &flat.experimental {
+            candidates.push(entry);
+        }
+    }
+    let mut kept: Vec<&Entry> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
+    for entry in candidates {
+        let Some(index) = kept.iter().position(|existing| conflicting(entry, existing)) else {
+            kept.push(entry);
+            continue;
+        };
+        let existing = kept[index];
+        if declares_conflict(entry, &existing.slug) && !declares_conflict(existing, &entry.slug) {
+            dropped.push(entry.slug.clone());
+        } else if declares_conflict(existing, &entry.slug) && !declares_conflict(entry, &existing.slug) {
+            dropped.push(existing.slug.clone());
+            kept.remove(index);
+            kept.push(entry);
+        } else {
+            dropped.push(entry.slug.clone());
+        }
+    }
+    (kept, dropped)
+}
+
+/// Déplace vers `mods-disabled/` les jars des mods écartés pour conflit (jamais supprimés).
+fn disable_conflicting_entries(game_dir: &Path, dropped: &[String]) -> Vec<String> {
+    if dropped.is_empty() {
+        return Vec::new();
+    }
+    let targets: HashSet<String> = dropped.iter().map(|slug| slug.to_ascii_lowercase()).collect();
+    let mut files: Vec<String> = Vec::new();
+    for jar in graphics::read_mod_jars(game_dir) {
+        let by_id = jar
+            .mods
+            .iter()
+            .any(|module| targets.contains(&module.id.to_ascii_lowercase()));
+        let by_name = targets
+            .iter()
+            .any(|slug| compact(&jar.file_name).contains(&compact(slug)));
+        if (by_id || by_name) && !files.contains(&jar.file_name) {
+            files.push(jar.file_name);
+        }
+    }
+    if let Err(error) = disable_jars(game_dir, &files) {
+        tracing::warn!("Déplacement des mods en conflit ignoré : {error}");
+        return Vec::new();
+    }
+    files
+}
+
+/// Conflits inconditionnels (`breaks: "*"`) déclarés par les mods installés.
+fn breaks_conflicts(game_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
+        return Vec::new();
+    };
+    let mut installed: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_jar = path
+            .extension()
+            .map(|extension| extension.eq_ignore_ascii_case("jar"))
+            .unwrap_or(false);
+        if !is_jar {
+            continue;
+        }
+        let Ok(file) = fs::File::open(&path) else {
+            continue;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            continue;
+        };
+        let Ok(mut raw) = archive.by_name("fabric.mod.json") else {
+            continue;
+        };
+        let mut content = String::new();
+        if std::io::Read::read_to_string(&mut raw, &mut content).is_err() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
+            continue;
+        };
+        let id = value["id"].as_str().unwrap_or_default().to_ascii_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        let breaks = value["breaks"]
+            .as_object()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, requirement)| requirement.as_str() == Some("*"))
+                    .map(|(slug, _)| slug.to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        installed.push((id, breaks));
+    }
+    let ids: HashSet<String> = installed.iter().map(|(id, _)| id.clone()).collect();
+    let mut warnings: Vec<String> = Vec::new();
+    for (id, breaks) in &installed {
+        for broken in breaks {
+            if broken != id && ids.contains(broken) {
+                warnings.push(format!("{id} est déclaré incompatible avec {broken}"));
+            }
+        }
+    }
+    warnings.sort();
+    warnings.dedup();
+    warnings
+}
+
 async fn install_profile(
     id: &str,
     profile: &str,
@@ -792,24 +1024,19 @@ async fn install_profile(
         )));
     }
     let flat = flatten(&bundle, profile)?;
-    let mut selected: Vec<&Entry> = flat.required.iter().collect();
-    for entry in &flat.optional {
-        if optional.iter().any(|slug| slug == &entry.slug) {
-            selected.push(entry);
-        }
-    }
-    if experimental {
-        for entry in &flat.experimental {
-            selected.push(entry);
-        }
-    }
-
-    let mut report = InstallReport::default();
+    let optional = sanitize_optional(optional, &optional_slugs(&bundle));
+    let (selected, conflicts) = select_entries(&flat, &optional, experimental);
+    let mut report = InstallReport {
+        conflicts,
+        ..Default::default()
+    };
     let total = selected.len() as u64;
+    let overrides = selection_overrides(&selected);
     emit_progress(&app, "Installation des mods du pack", 0, total.max(1));
     let mut done = 0u64;
     for entry in selected {
-        match install_entry(entry, id, &app, state).await {
+        let pinned = overrides.get(&entry.slug).map(String::as_str);
+        match install_entry(entry, id, &app, state, pinned).await {
             Ok(installed) => report.installed.push(installed.file_name),
             Err(error) if error.message.contains("déjà installé") => {
                 report.skipped.push(entry.slug.clone())
@@ -837,6 +1064,8 @@ async fn install_profile(
         emit_progress(&app, "Jars locaux (GitHub Releases)", local_done, local_total.max(1));
     }
     cleanup_disabled_duplicates(&game_dir);
+    report.disabled = disable_conflicting_entries(&game_dir, &report.conflicts);
+    report.warnings = breaks_conflicts(&game_dir);
 
     Ok(report)
 }
@@ -977,6 +1206,7 @@ pub async fn convert_instance_to_perf(
 
     emit_progress(&app, "Application des réglages", 0, 1);
     let mut instance = target;
+    let selected_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
     if apply_settings {
         instance.modules.performance = true;
         let xalvulkan = report
@@ -987,13 +1217,18 @@ pub async fn convert_instance_to_perf(
             instance.graphics_mode = GraphicsMode::Vulkan;
         }
         instance.perf_profile = Some(profile);
-        let mut instances = state.store.instances()?;
-        if let Some(existing) = instances.iter_mut().find(|item| item.id == instance.id) {
-            *existing = instance.clone();
-            state.store.save_instances(&instances)?;
-        }
+    }
+    instance.perf_optional = selected_optional;
+    instance.perf_experimental = experimental;
+    let mut instances = state.store.instances()?;
+    if let Some(existing) = instances.iter_mut().find(|item| item.id == instance.id) {
+        *existing = instance.clone();
+        state.store.save_instances(&instances)?;
     }
     emit_progress(&app, "Application des réglages", 1, 1);
+
+    let mut disabled_files = jars;
+    disabled_files.extend(report.disabled.iter().cloned());
 
     Ok(ConvertReport {
         instance,
@@ -1003,7 +1238,9 @@ pub async fn convert_instance_to_perf(
         local_copied: report.local_copied,
         local_missing: report.local_missing,
         excluded,
-        disabled_files: jars,
+        disabled_files,
+        conflicts: report.conflicts,
+        warnings: report.warnings,
         backup: backup_name,
     })
 }
@@ -1071,6 +1308,8 @@ pub async fn create_perf_instance(
     emit_progress(&app, "Application des réglages", 0, 1);
     instance.modules.performance = true;
     instance.perf_profile = Some(profile);
+    instance.perf_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
+    instance.perf_experimental = experimental;
     let xalvulkan = report
         .local_copied
         .iter()
@@ -1093,7 +1332,9 @@ pub async fn create_perf_instance(
         local_copied: report.local_copied,
         local_missing: report.local_missing,
         excluded: Vec::new(),
-        disabled_files: Vec::new(),
+        disabled_files: report.disabled,
+        conflicts: report.conflicts,
+        warnings: report.warnings,
         backup: None,
     })
 }
@@ -1120,9 +1361,21 @@ pub fn open_perf_local_dir(id: String, state: tauri::State<'_, crate::AppState>)
 #[cfg(test)]
 mod tests {
     use super::{
-        bundle, cleanup_disabled_duplicates, disable_jars, excluded_jar_files, filter_excluded,
-        find_local_jar, flatten, is_installed, local_dir, matches_local_jar, pack_mod_ids, Entry,
+        breaks_conflicts, bundle, cleanup_disabled_duplicates, disable_conflicting_entries,
+        disable_jars, excluded_jar_files, filter_excluded, find_local_jar, flatten, is_installed,
+        local_dir, matches_local_jar, pack_mod_ids, sanitize_optional, select_entries,
+        selection_overrides, Entry,
     };
+
+    fn write_mod_jar(path: &std::path::Path, body: &str) {
+        use std::io::Write;
+        let writer = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(writer);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
 
     #[test]
     fn manifest_parses_and_profiles_resolve() {
@@ -1183,6 +1436,9 @@ mod tests {
             version: String::new(),
             note: String::new(),
             provider: "modrinth".into(),
+            version_id: None,
+            pins: std::collections::HashMap::new(),
+            conflicts: Vec::new(),
         };
         let ids: std::collections::HashSet<String> =
             ["ferritecore".to_string()].into_iter().collect();
@@ -1211,6 +1467,9 @@ mod tests {
             version: String::new(),
             note: String::new(),
             provider: "modrinth".into(),
+            version_id: None,
+            pins: std::collections::HashMap::new(),
+            conflicts: Vec::new(),
         };
         let empty = std::collections::HashSet::new();
         assert!(is_installed(
@@ -1358,5 +1617,145 @@ mod tests {
         assert!(game_dir.join("mods-disabled").join("voxy-0.4.0.jar").is_file());
         assert!(lithium.is_file());
     }
-}
 
+    #[test]
+    fn manifest_declares_cull_fewer_leaves_conflict() {
+        let bundle = bundle().unwrap();
+        let flat = flatten(&bundle, "vulkan").unwrap();
+        let cull = flat
+            .optional
+            .iter()
+            .find(|entry| entry.slug == "cull-fewer-leaves")
+            .expect("Cull Fewer Leaves doit être optionnel");
+        assert_eq!(cull.conflicts, vec!["moreculling".to_string()]);
+    }
+
+    #[test]
+    fn selects_moreculling_over_cull_fewer_leaves() {
+        let bundle = bundle().unwrap();
+        let flat = flatten(&bundle, "vulkan").unwrap();
+        let both = vec!["cull-fewer-leaves".to_string(), "moreculling".to_string()];
+        let (kept, dropped) = select_entries(&flat, &both, false);
+        let slugs: Vec<&str> = kept.iter().map(|entry| entry.slug.as_str()).collect();
+        assert!(slugs.contains(&"moreculling"));
+        assert!(!slugs.contains(&"cull-fewer-leaves"));
+        assert_eq!(dropped, vec!["cull-fewer-leaves".to_string()]);
+
+        // Un seul des deux sélectionné : conservé tel quel.
+        let only_cull = vec!["cull-fewer-leaves".to_string()];
+        let (kept, dropped) = select_entries(&flat, &only_cull, false);
+        assert!(kept.iter().any(|entry| entry.slug == "cull-fewer-leaves"));
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn sanitizes_unknown_or_duplicate_optional_slugs() {
+        let known: std::collections::HashSet<String> =
+            ["moreculling".to_string(), "debugify".to_string()].into_iter().collect();
+        let selected = sanitize_optional(
+            &[
+                "moreculling".to_string(),
+                "inconnu".to_string(),
+                "moreculling".to_string(),
+                "debugify".to_string(),
+            ],
+            &known,
+        );
+        assert_eq!(selected, vec!["moreculling".to_string(), "debugify".to_string()]);
+    }
+
+    #[test]
+    fn conflicting_installed_jar_is_moved_to_mods_disabled() {
+        let directory = tempfile::tempdir().unwrap();
+        let game_dir = directory.path().join("game");
+        let mods_dir = game_dir.join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        write_mod_jar(
+            &mods_dir.join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar"),
+            r#"{"schemaVersion":1,"id":"cull-fewer-leaves","version":"1.1.2"}"#,
+        );
+        write_mod_jar(
+            &mods_dir.join("moreculling-fabric-1.21.11-1.6.2.jar"),
+            r#"{"schemaVersion":1,"id":"moreculling","version":"1.6.2"}"#,
+        );
+
+        let moved = disable_conflicting_entries(&game_dir, &["cull-fewer-leaves".to_string()]);
+        assert_eq!(moved, vec!["cull-fewer-leaves-1.1.2+1.21.11-fabric.jar".to_string()]);
+        assert!(!mods_dir.join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar").exists());
+        assert!(game_dir
+            .join("mods-disabled")
+            .join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar")
+            .is_file());
+        assert!(mods_dir.join("moreculling-fabric-1.21.11-1.6.2.jar").is_file());
+    }
+
+    #[test]
+    fn reports_only_wildcard_breaks_between_installed_mods() {
+        let directory = tempfile::tempdir().unwrap();
+        let game_dir = directory.path().join("game");
+        let mods_dir = game_dir.join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        write_mod_jar(
+            &mods_dir.join("cull-fewer-leaves-1.1.2+1.21.11-fabric.jar"),
+            r#"{"schemaVersion":1,"id":"cull-fewer-leaves","version":"1.1.2","breaks":{"moreculling":"*"}}"#,
+        );
+        write_mod_jar(
+            &mods_dir.join("moreculling-fabric-1.21.11-1.6.2.jar"),
+            r#"{"schemaVersion":1,"id":"moreculling","version":"1.6.2","breaks":{"sodium":"<=0.6.6"}}"#,
+        );
+        write_mod_jar(
+            &mods_dir.join("sodium-fabric-0.8.15.jar"),
+            r#"{"schemaVersion":1,"id":"sodium","version":"0.8.15"}"#,
+        );
+
+        let warnings = breaks_conflicts(&game_dir);
+        assert_eq!(
+            warnings,
+            vec!["cull-fewer-leaves est déclaré incompatible avec moreculling".to_string()]
+        );
+    }
+
+    #[test]
+    fn voxy_pins_sodium_and_sodium_extra() {
+        let bundle = bundle().unwrap();
+        let flat = flatten(&bundle, "vulkan").unwrap();
+        let voxy = flat
+            .optional
+            .iter()
+            .find(|entry| entry.slug == "voxy")
+            .expect("Voxy doit être optionnel");
+        assert_eq!(voxy.version_id.as_deref(), Some("H3w2nVdU"));
+        assert_eq!(voxy.pins.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+        assert_eq!(
+            voxy.pins.get("sodium-extra").map(String::as_str),
+            Some("zmsIDdn6")
+        );
+
+        let both = vec!["moreculling".to_string(), "voxy".to_string()];
+        let (selected, _) = select_entries(&flat, &both, false);
+        let overrides = selection_overrides(&selected);
+        assert_eq!(overrides.get("voxy").map(String::as_str), Some("H3w2nVdU"));
+        assert_eq!(overrides.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+        assert_eq!(
+            overrides.get("sodium-extra").map(String::as_str),
+            Some("zmsIDdn6")
+        );
+
+        // Sans Voxy, Sodium et Sodium Extra restent sur la dernière version compatible.
+        let without = vec!["moreculling".to_string()];
+        let (selected, _) = select_entries(&flat, &without, false);
+        let overrides = selection_overrides(&selected);
+        assert!(!overrides.contains_key("sodium"));
+        assert!(!overrides.contains_key("sodium-extra"));
+        assert!(overrides.is_empty());
+    }
+
+    #[test]
+    fn instances_without_perf_selection_use_defaults() {
+        let raw = r##"{"id":"i","name":"n","versionId":"1.21.11","loader":"fabric","color":"#fff","memoryMin":512,"memoryMax":4096,"resolutionWidth":1280,"resolutionHeight":720,"fullscreen":false,"closeOnLaunch":false,"createdAt":"2026-01-01T00:00:00Z","perfProfile":"vulkan"}"##;
+        let instance: crate::models::Instance = serde_json::from_str(raw).unwrap();
+        assert!(instance.perf_optional.is_empty());
+        assert!(!instance.perf_experimental);
+        assert_eq!(instance.perf_profile.as_deref(), Some("vulkan"));
+    }
+}

@@ -9,7 +9,7 @@ describe("requiredJava", () => {
     expect(requiredJava("1.20.4")).toBe(17);
     expect(requiredJava("1.20.5")).toBe(21);
     expect(requiredJava("1.21.4")).toBe(21);
-    expect(requiredJava("26.3")).toBe(21);
+    expect(requiredJava("26.3")).toBe(25);
     expect(requiredJava("25w02a")).toBe(21);
   });
 
@@ -19,6 +19,7 @@ describe("requiredJava", () => {
   });
 
   it("expose les seuils des presets GC", () => {
+    expect(gcPresetInfo("auto").minimumJava).toBe(8);
     expect(gcPresetInfo("g1").minimumJava).toBe(8);
     expect(gcPresetInfo("zgc").minimumJava).toBe(15);
     expect(gcPresetInfo("zgc_generational").minimumJava).toBe(21);

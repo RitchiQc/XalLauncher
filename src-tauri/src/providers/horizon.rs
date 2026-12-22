@@ -1327,6 +1327,8 @@ pub async fn install_horizon_modpack(
         last_played_at: None,
         total_play_seconds: 0,
         perf_profile: None,
+        perf_optional: Vec::new(),
+        perf_experimental: false,
     };
     let marker = serde_json::json!({
         "id": project.id,

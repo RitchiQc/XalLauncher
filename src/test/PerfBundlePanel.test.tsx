@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   perfBundleInfo: vi.fn(),
   convertInstanceToPerf: vi.fn(),
   openPerfLocalDir: vi.fn(),
+  setPerfSelection: vi.fn(),
   listen: vi.fn(),
   perform: vi.fn(),
   refreshInstances: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("@/lib/api", () => ({
     perfBundleInfo: mocks.perfBundleInfo,
     convertInstanceToPerf: mocks.convertInstanceToPerf,
     openPerfLocalDir: mocks.openPerfLocalDir,
+    setPerfSelection: mocks.setPerfSelection,
   },
 }));
 
@@ -47,23 +49,31 @@ function makeInfo(overrides: Partial<PerfBundleInfo> = {}): PerfBundleInfo {
       label: "Performance (Vulkan)",
       description: "Pack performance",
       entries: [
-        { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "" },
-        { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge", repo: "" },
-        { slug: "debugify", name: "Debugify", version: "1.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "" },
+        { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge", repo: "", conflicts: [] },
+        { slug: "debugify", name: "Debugify", version: "1.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "cull-fewer-leaves", name: "Cull Fewer Leaves", version: "1.1.2+1.21.11", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: ["moreculling"] },
+        { slug: "moreculling", name: "More Culling", version: "1.6.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "voxy", name: "Voxy", version: "0.2.16-beta", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "c2me-fabric", name: "C2ME", version: "0.4.0-alpha.0.28+1.21.11", note: "", group: "experimental", installed: false, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "scalablelux", name: "ScalableLux", version: "0.3.0-alpha.0.3+1.21.11", note: "", group: "experimental", installed: false, provider: "modrinth", repo: "", conflicts: [] },
       ],
     }],
     local: [
-      { slug: "xalvulkan", name: "XalVulkan", version: "", note: "Backend Vulkan", group: "local", installed: false, provider: "local", repo: "RitchiQc/XalVulkan" },
+      { slug: "xalvulkan", name: "XalVulkan", version: "", note: "Backend Vulkan", group: "local", installed: false, provider: "local", repo: "RitchiQc/XalVulkan", conflicts: [] },
     ],
     manual: [],
     localDir: "D:/data/local-mods/1.21.11",
     excluded: [],
     curseforgeReady: true,
+    selectedProfile: null,
+    selectedOptional: [],
+    selectedExperimental: false,
     ...overrides,
   };
 }
 
-function makeReport(): PerfBundleConvertReport {
+function makeReport(overrides: Partial<PerfBundleConvertReport> = {}): PerfBundleConvertReport {
   return {
     instance: { id: "instance-1" } as PerfBundleConvertReport["instance"],
     installed: ["sodium-fabric.jar"],
@@ -73,7 +83,10 @@ function makeReport(): PerfBundleConvertReport {
     localMissing: ["XalVulkan"],
     excluded: [],
     disabledFiles: [],
+    conflicts: [],
+    warnings: [],
     backup: null,
+    ...overrides,
   };
 }
 
@@ -85,6 +98,7 @@ describe("PerfBundlePanel", () => {
     mocks.perfBundleInfo.mockResolvedValue(makeInfo());
     mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
     mocks.convertInstanceToPerf.mockResolvedValue(makeReport());
+    mocks.setPerfSelection.mockResolvedValue(undefined);
     mocks.listen.mockResolvedValue(() => undefined);
   });
 
@@ -96,6 +110,7 @@ describe("PerfBundlePanel", () => {
     expect(screen.getAllByText("Absent")[0]).toHaveClass("perf-badge");
     expect(screen.getByText("CurseForge")).toBeInTheDocument();
     expect(screen.getByText("GitHub · RitchiQc/XalVulkan")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /^Voxy/ })).toBeInTheDocument();
   });
 
   it("convertit sans dupliquer par défaut puis affiche le rapport et recharge l’état", async () => {
@@ -133,5 +148,48 @@ describe("PerfBundlePanel", () => {
 
     await act(async () => { resolveConvert(makeReport()); });
     await waitFor(() => expect(screen.queryByText("Installation des mods du pack · 1/4")).toBeNull());
+  });
+
+  it("restaure l’état On/Off enregistré des mods optionnels et expérimentaux", async () => {
+    mocks.perfBundleInfo.mockResolvedValue(makeInfo({
+      selectedOptional: ["moreculling"],
+      selectedExperimental: true,
+      selectedProfile: "vulkan",
+    }));
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    const moreCulling = await screen.findByRole("checkbox", { name: /^More Culling/ });
+    const cullFewerLeaves = screen.getByRole("checkbox", { name: /^Cull Fewer Leaves/ });
+    expect(moreCulling).toBeChecked();
+    expect(cullFewerLeaves).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^C2ME/ })).toBeChecked();
+  });
+
+  it("rend les optionnels en conflit exclusifs et persiste le choix", async () => {
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    const cullFewerLeaves = await screen.findByRole("checkbox", { name: /^Cull Fewer Leaves/ });
+    const moreCulling = screen.getByRole("checkbox", { name: /^More Culling/ });
+
+    fireEvent.click(cullFewerLeaves);
+    await waitFor(() => expect(mocks.setPerfSelection).toHaveBeenCalledWith("instance-1", ["cull-fewer-leaves"], false));
+    expect(cullFewerLeaves).toBeChecked();
+
+    fireEvent.click(moreCulling);
+    await waitFor(() => expect(mocks.setPerfSelection).toHaveBeenLastCalledWith("instance-1", ["moreculling"], false));
+    expect(moreCulling).toBeChecked();
+    expect(cullFewerLeaves).not.toBeChecked();
+  });
+
+  it("affiche les conflits écartés et les avertissements du rapport", async () => {
+    mocks.convertInstanceToPerf.mockResolvedValue(makeReport({
+      conflicts: ["cull-fewer-leaves"],
+      warnings: ["cull-fewer-leaves est déclaré incompatible avec moreculling"],
+    }));
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Convertir en XalPackPerf" }));
+    expect(await screen.findByText("Écartés (incompatibles) : cull-fewer-leaves")).toBeInTheDocument();
+    expect(screen.getByText(/Conflits détectés :/)).toBeInTheDocument();
   });
 });

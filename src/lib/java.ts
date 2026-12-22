@@ -8,6 +8,7 @@ export interface GcPresetInfo {
 }
 
 export const gcPresets: GcPresetInfo[] = [
+  { key: "auto", label: "Automatique", hint: "G1 ou ZGC générationnel selon le PC (règles Polyfrost)", minimumJava: 8 },
   { key: "g1", label: "G1", hint: "équilibré · recommandé", minimumJava: 8 },
   { key: "zgc", label: "ZGC", hint: "pauses minimales, plus de CPU", minimumJava: 15 },
   { key: "zgc_generational", label: "ZGC générationnel", hint: "défaut à partir de Java 23", minimumJava: 21 },
@@ -21,8 +22,9 @@ export function gcPresetInfo(key: GcPreset): GcPresetInfo {
 
 /** Java demandé par Minecraft quand l’instance est en mode Automatique. */
 export function requiredJava(versionId: string): number {
-  const release = /^1\.(\d+)(?:\.(\d+))?/.exec(versionId.trim());
-  if (!release) return 21;
+  const trimmed = versionId.trim();
+  const release = /^1\.(\d+)(?:\.(\d+))?/.exec(trimmed);
+  if (!release) return /^\d{2}\.\d+/.test(trimmed) ? 25 : 21;
   const minor = Number(release[1]);
   const patch = Number(release[2] ?? 0);
   if (minor >= 21) return 21;

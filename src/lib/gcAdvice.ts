@@ -1,6 +1,6 @@
 import { effectiveJava, gcPresetInfo, javaUpgradeWarning, nextJavaFor, type JavaUpgradeWarning } from "@/lib/java";
 import { defaultModules } from "@/types";
-import type { GcPreset, GcScanReport, Instance } from "@/types";
+import type { GcPreset, GcResolution, GcScanReport, Instance } from "@/types";
 
 export type GcAdvice = {
   key: string;
@@ -42,21 +42,23 @@ export function isGcAdviceDismissed(instanceId: string, adviceKey: string): bool
  * suffisante et une recommandation différente du preset courant. Si la version de
  * Java bloque le preset, `javaUpgrade` indique la LTS à installer.
  */
-export function gcAdvice(instance: Instance, scan?: GcScanReport | null): GcAdvice | null {
+export function gcAdvice(instance: Instance, scan?: GcScanReport | null, resolution?: GcResolution | null): GcAdvice | null {
   if (!scan || scan.running || instance.loader === "horizon") return null;
   if (scan.samples < 5 || scan.confidence === "faible") return null;
   const modules = instance.modules ?? defaultModules;
-  if (scan.recommendation === modules.performanceGc) return null;
+  const configured = modules.performanceGc;
+  const current: GcPreset = configured === "auto" ? (resolution?.resolved ?? configured) : configured;
+  if (scan.recommendation === current) return null;
   const recommended = gcPresetInfo(scan.recommendation);
   const java = effectiveJava(instance);
   const target = java < recommended.minimumJava ? nextJavaFor(recommended.key, java, instance.versionId) : null;
   if (java < recommended.minimumJava && !target) return null;
-  const key = `${modules.performanceGc}>${recommended.key}:${scan.updatedAt}`;
+  const key = `${configured}>${recommended.key}:${scan.updatedAt}`;
   if (isGcAdviceDismissed(instance.id, key)) return null;
   const gainRun = scan.history?.find((run) => run.preset === recommended.key && run.samples >= 5);
   return {
     key,
-    current: modules.performanceGc,
+    current,
     recommended: recommended.key,
     java,
     javaUpgrade: target ? { target, warning: javaUpgradeWarning(instance.versionId, target) } : undefined,

@@ -54,11 +54,21 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
   const [packProgress, setPackProgress] = useState<{ label: string; current: number; total: number }>();
   const [convertReport, setConvertReport] = useState<PerfBundleConvertReport | null>(null);
 
+  const current: PerfBundleProfile | undefined = useMemo(
+    () => info?.profiles.find((item) => item.key === profile),
+    [info, profile],
+  );
+
+  function applyInfo(value: PerfBundleInfo) {
+    setInfo(value);
+    setProfile((currentProfile) => currentProfile || value.selectedProfile || value.profiles[0]?.key || "");
+    setOptional(value.selectedOptional ?? []);
+    setExperimental(Boolean(value.selectedExperimental));
+  }
+
   async function loadInfo() {
     try {
-      const value = await api.perfBundleInfo(instanceId);
-      setInfo(value);
-      setProfile((current) => current || value.profiles[0]?.key || "");
+      applyInfo(await api.perfBundleInfo(instanceId));
     } catch {
       setInfo(null);
     }
@@ -69,11 +79,11 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     void api.perfBundleInfo(instanceId)
       .then((value) => {
         if (!active) return;
-        setInfo(value);
-        setProfile((current) => current || value.profiles[0]?.key || "");
+        applyInfo(value);
       })
       .catch(() => { if (active) setInfo(null); });
     return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instanceId]);
 
   useEffect(() => {
@@ -86,10 +96,32 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     return () => { active = false; stop?.(); };
   }, []);
 
-  const current: PerfBundleProfile | undefined = useMemo(
-    () => info?.profiles.find((item) => item.key === profile),
-    [info, profile],
-  );
+  function saveSelection(nextOptional: string[], nextExperimental: boolean) {
+    setOptional(nextOptional);
+    setExperimental(nextExperimental);
+    void api.setPerfSelection(instanceId, nextOptional, nextExperimental).catch(() => undefined);
+  }
+
+  /** Slugs incompatibles d'une entrée (déclarés dans les deux sens). */
+  function conflictSlugs(entry: PerfBundleEntry): string[] {
+    const related = new Set(entry.conflicts);
+    for (const item of current?.entries ?? []) {
+      if (item.conflicts.includes(entry.slug)) related.add(item.slug);
+    }
+    return [...related];
+  }
+
+  function conflictNames(entry: PerfBundleEntry): string[] {
+    return conflictSlugs(entry).map((slug) => current?.entries.find((item) => item.slug === slug)?.name ?? slug);
+  }
+
+  function toggleOptional(entry: PerfBundleEntry, value: boolean) {
+    const blocked = conflictSlugs(entry);
+    const next = value
+      ? [...optional.filter((slug) => slug !== entry.slug && !blocked.includes(slug)), entry.slug]
+      : optional.filter((slug) => slug !== entry.slug);
+    saveSelection(next, experimental);
+  }
 
   async function convert() {
     setBusy(true);
@@ -142,14 +174,16 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
           key={entry.slug}
           checked={optional.includes(entry.slug)}
           disabled={busy}
-          onChange={(value) => setOptional((list) => value ? [...list, entry.slug] : list.filter((slug) => slug !== entry.slug))}
+          onChange={(value) => toggleOptional(entry, value)}
           label={`${entry.name}${entry.version ? ` ${entry.version}` : ""}`}
-          hint={entry.installed ? t("perf.installed") : undefined}
+          hint={entry.installed
+            ? t("perf.installed")
+            : entry.conflicts.length ? t("perf.conflictHint", { names: conflictNames(entry).join(", ") }) : undefined}
         />)}
       </div> : null}
       {groups.experimental.length ? <div className="perf-group">
         <h4>{t("perf.experimental")}</h4>
-        <Toggle checked={experimental} disabled={busy} onChange={setExperimental} label={groups.experimental.map((entry) => entry.name).join(", ")} />
+        <Toggle checked={experimental} disabled={busy} onChange={(value) => saveSelection(optional, value)} label={groups.experimental.map((entry) => entry.name).join(", ")} />
       </div> : null}
       <Group title={t("perf.local")} entries={info.local} t={t} />
       <div className="perf-local">
@@ -160,7 +194,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
       </div>
       {info.manual.length ? <Group
         title={t("perf.manual")}
-        entries={info.manual.map((item) => ({ slug: item.slug, name: item.name, version: "", note: item.note, group: "local" as const, installed: false, provider: item.source, repo: "" }))}
+        entries={info.manual.map((item) => ({ slug: item.slug, name: item.name, version: "", note: item.note, group: "local" as const, installed: false, provider: item.source, repo: "", conflicts: [] }))}
         t={t}
       /> : null}
       <ExcludedGroup title={t("perf.excluded")} excluded={info.excluded} t={t} />
@@ -182,6 +216,8 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         <p className="muted">{t("perf.report", { installed: convertReport.installed.length, skipped: convertReport.skipped.length, failed: convertReport.failed.length })}</p>
         <p className="muted">{t("perf.localReport", { copied: convertReport.localCopied.join(", ") || "—", missing: convertReport.localMissing.join(", ") || "—" })}</p>
         {convertReport.excluded.length ? <p className="muted">{t("perf.excludedReport", { mods: convertReport.excluded.map((item) => item.name).join(", ") })}</p> : null}
+        {convertReport.conflicts.length ? <p className="muted">{t("perf.conflictsReport", { mods: convertReport.conflicts.join(", ") })}</p> : null}
+        {convertReport.warnings.length ? <p className="module-warning">{t("perf.warningReport", { warnings: convertReport.warnings.join(" · ") })}</p> : null}
         {convertReport.disabledFiles.length ? <p className="muted">{t("perf.disabledReport", { files: convertReport.disabledFiles.join(", ") })}</p> : null}
         {convertReport.backup ? <p className="muted">{t("perf.backupReport", { name: convertReport.backup })}</p> : null}
         {convertReport.failed.length ? <p className="muted">{convertReport.failed.join(" · ")}</p> : null}
