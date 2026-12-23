@@ -514,10 +514,12 @@ fn server_arguments(server: &str, quick_play: bool) -> Result<Vec<String>> {
     }
 }
 
-/// XalVulkan n'active la composition GL → Vulkan que sur demande explicite : en mode
-/// Vulkan sur 1.21.11–26.1, on ajoute `-Dxalvulkan.compose=true` et
-/// `-Dxalvulkan.compose.force=true` (composition 1:1 forcée, ex. profil « Vulkan +
-/// Shaders ») si le mod est installé et que l’utilisateur ne les a pas déjà fixés.
+/// XalVulkan n'active la composition GL → Vulkan que sur demande : en mode Vulkan
+/// sur 1.21.11–26.1, on ajoute `-Dxalvulkan.compose=auto` si le mod est installé et
+/// que l’utilisateur n’a pas déjà fixé ce drapeau. En mode `auto`, XalVulkan compose
+/// uniquement si un shaderpack Iris est actif (ou si `XALVULKAN_SCALE < 1`) et
+/// bascule à chaud quand l’état des shaders change — sinon le flip OpenGL natif
+/// reste actif (aucun coût de copie par frame).
 pub(crate) fn xalvulkan_compose_flags(
     version_id: &str,
     mode: crate::models::GraphicsMode,
@@ -533,20 +535,13 @@ pub(crate) fn xalvulkan_compose_flags(
     if !installed {
         return Vec::new();
     }
-    let mut flags = Vec::new();
-    if !jvm
+    if jvm
         .iter()
         .any(|argument| argument.starts_with("-Dxalvulkan.compose="))
     {
-        flags.push("-Dxalvulkan.compose=true".to_string());
+        return Vec::new();
     }
-    if !jvm
-        .iter()
-        .any(|argument| argument.starts_with("-Dxalvulkan.compose.force="))
-    {
-        flags.push("-Dxalvulkan.compose.force=true".to_string());
-    }
-    flags
+    vec!["-Dxalvulkan.compose=auto".to_string()]
 }
 
 /// Pile native accordée à LWJGL (Kio) : le défaut de 64 Kio déborde pendant la
@@ -1396,19 +1391,16 @@ mod tests {
 
         assert_eq!(
             xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, directory.path(), &[]),
-            vec![
-                "-Dxalvulkan.compose=true".to_string(),
-                "-Dxalvulkan.compose.force=true".to_string()
-            ]
+            vec!["-Dxalvulkan.compose=auto".to_string()]
         );
         assert!(
             xalvulkan_compose_flags("1.21.11", GraphicsMode::Auto, directory.path(), &[])
                 .is_empty()
         );
         let fixed = vec!["-Dxalvulkan.compose=false".to_string()];
-        assert_eq!(
-            xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed),
-            vec!["-Dxalvulkan.compose.force=true".to_string()]
+        assert!(
+            xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, directory.path(), &fixed)
+                .is_empty()
         );
         assert!(
             xalvulkan_compose_flags("26.2", GraphicsMode::Vulkan, directory.path(), &[]).is_empty()
