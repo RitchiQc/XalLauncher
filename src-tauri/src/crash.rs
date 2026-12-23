@@ -143,16 +143,20 @@ pub fn analyze(instance_id: &str, text: &str, crash_file: Option<String>) -> Cra
             action: "Désactivez les mods les plus récemment ajoutés ou mettez-les à jour.".into(),
         });
     }
-    if lower.contains("glfw error")
-        || lower.contains("failed to create window")
-        || lower.contains("opengl")
-        || lower.contains("pixel format")
-    {
+    if reports_graphics_failure(text, &lower) {
         causes.push(CrashCause {
             id: "graphics".into(),
             title: "Problème graphique".into(),
             detail: "La création de la fenêtre ou du contexte OpenGL a échoué.".into(),
             action: "Mettez à jour le pilote de votre carte graphique et évitez les surcouches d’affichage.".into(),
+        });
+    }
+    if reports_server_pack_failure(&lower) {
+        causes.push(CrashCause {
+            id: "server_pack".into(),
+            title: "Resource pack du serveur invalide".into(),
+            detail: "Le pack de ressources envoyé par le serveur n’a pas pu être chargé : URL de téléchargement introuvable (« hôte inconnu ») ou pack.mcmeta sans min_format/max_format (obligatoires depuis 1.21.9 quand pack_format dépasse 64).".into(),
+            action: "Signalez-le au serveur (resource-pack dans server.properties et pack.mcmeta du pack) : le jeu reste jouable sans ce pack.".into(),
         });
     }
     if lower.contains("could not find or load main class")
@@ -212,7 +216,10 @@ pub fn analyze(instance_id: &str, text: &str, crash_file: Option<String>) -> Cra
     .unwrap_or_else(|| "Minecraft s’est arrêté de façon inattendue".into());
     let severity = if crash_file.is_some() {
         "fatal"
-    } else if causes.iter().any(|cause| cause.id != "unknown") {
+    } else if causes
+        .iter()
+        .any(|cause| cause.id != "unknown" && cause.id != "server_pack")
+    {
         "error"
     } else {
         "warning"
@@ -228,6 +235,29 @@ pub fn analyze(instance_id: &str, text: &str, crash_file: Option<String>) -> Cra
         log_excerpt: excerpt(text),
         generated_at: Utc::now(),
     }
+}
+
+/// Ligne du journal qui signale un échec graphique réel (pilote, contexte, fenêtre) :
+/// les journaux de XalVulkan mentionnent « OpenGL » partout (« OpenGL Vendor: … »,
+/// « composition OpenGL → Vulkan ») et ne doivent pas déclencher la cause graphique.
+fn reports_graphics_failure(text: &str, lower: &str) -> bool {
+    const FAILURE_MARKERS: [&str; 5] = ["error", "failed", "unable", "unsupported", "could not"];
+    lower.contains("glfw error")
+        || lower.contains("failed to create window")
+        || lower.contains("pixel format")
+        || text.lines().any(|line| {
+            let line = line.to_lowercase();
+            line.contains("opengl") && FAILURE_MARKERS.iter().any(|marker| line.contains(marker))
+        })
+}
+
+/// Pack de ressources du serveur en échec : hôte de téléchargement introuvable
+/// (`UnknownHostException`) ou `pack.mcmeta` sans `min_format`/`max_format`.
+fn reports_server_pack_failure(lower: &str) -> bool {
+    (lower.contains("pack metadata") && lower.contains("min_format"))
+        || (lower.contains("pack metadata") && lower.contains("couldn't load server/"))
+        || (lower.contains("unknownhostexception")
+            && (lower.contains("failed to download http") || lower.contains("/packs/")))
 }
 
 fn first_line(text: &str, needle: &str) -> Option<String> {
@@ -402,6 +432,46 @@ mod tests {
             None,
         );
         assert!(!report.causes.iter().any(|cause| cause.id == "startup"));
+    }
+
+    #[test]
+    fn detects_server_pack_failures_as_warnings() {
+        let report = analyze(
+            "instance",
+            "[stdout] [18:54:11] [Render thread/ERROR]: Couldn't load server/00000000/43dddf94 pack metadata: Pack declares support for version newer than 64, but is missing mandatory fields min_format and max_format\n\
+             [stdout] [18:54:21] [Download-5/ERROR]: Failed to download http://tbnk-smp-com:25588/packs/5f4b983d.zip\n\
+             Caused by: java.net.UnknownHostException: tbnk-smp-com",
+            None,
+        );
+        assert!(report.causes.iter().any(|cause| cause.id == "server_pack"));
+        assert!(!report.causes.iter().any(|cause| cause.id == "graphics"));
+        assert_eq!(report.severity, "warning");
+    }
+
+    #[test]
+    fn xalvulkan_opengl_logs_do_not_trigger_a_graphics_failure() {
+        let report = analyze(
+            "instance",
+            "[stdout] [18:53:59] [Render thread/INFO]: OpenGL Vendor: ATI Technologies Inc.\n\
+             [stdout] [18:54:00] [Render thread/INFO]: Rendu V3.2 : composition OpenGL → Vulkan active (flipFrame intercepté)\n\
+             [stdout] [18:54:01] [Render thread/INFO]: Sound engine started",
+            None,
+        );
+        assert!(!report.causes.iter().any(|cause| cause.id == "graphics"));
+        assert!(report.causes.iter().any(|cause| cause.id == "unknown"));
+        assert_eq!(report.severity, "warning");
+    }
+
+    #[test]
+    fn reports_a_real_opengl_driver_failure() {
+        let report = analyze(
+            "instance",
+            "[stdout] [10:00:00] [Render thread/ERROR]: OpenGL error 1282 while creating context\n\
+             [stdout] Loading Minecraft 1.21.11 with Fabric Loader 0.20.1",
+            None,
+        );
+        assert!(report.causes.iter().any(|cause| cause.id == "graphics"));
+        assert_eq!(report.severity, "error");
     }
 
     #[test]

@@ -572,6 +572,21 @@ pub(crate) fn lwjgl_stack_flag(
     (xalvulkan || native_vulkan).then(|| format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}"))
 }
 
+/// `--enable-native-access=ALL-UNNAMED` (Java 24+, JEP 472) : supprime les
+/// avertissements stderr de JNA/LWJGL sur les méthodes natives restreintes.
+pub(crate) fn native_access_flag(java_major: u64, jvm: &[String]) -> Option<String> {
+    if java_major < 24 {
+        return None;
+    }
+    if jvm
+        .iter()
+        .any(|argument| argument.starts_with("--enable-native-access"))
+    {
+        return None;
+    }
+    Some("--enable-native-access=ALL-UNNAMED".to_string())
+}
+
 #[tauri::command]
 pub async fn launch_instance(
     id: String,
@@ -765,6 +780,9 @@ pub async fn launch_instance(
         &game_dir,
         &jvm,
     ) {
+        jvm.push(flag);
+    }
+    if let Some(flag) = native_access_flag(java_major, &jvm) {
         jvm.push(flag);
     }
     if instance.modules.branding {
@@ -1261,9 +1279,9 @@ pub async fn read_instance_log(
 #[cfg(test)]
 mod tests {
     use super::{
-        ignore_game_jar, lwjgl_stack_flag, needs_discord_hint, quick_play_supported, rules_allow,
-        server_arguments, substitute, validate_artifact_path, xalvulkan_compose_flags,
-        DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
+        ignore_game_jar, lwjgl_stack_flag, native_access_flag, needs_discord_hint,
+        quick_play_supported, rules_allow, server_arguments, substitute, validate_artifact_path,
+        xalvulkan_compose_flags, DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
     };
     use crate::models::GraphicsMode;
     use serde_json::json;
@@ -1448,5 +1466,20 @@ mod tests {
             lwjgl_stack_flag("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]),
             None
         );
+    }
+
+    #[test]
+    fn adds_native_access_on_java_24_and_later() {
+        assert_eq!(
+            native_access_flag(24, &[]).as_deref(),
+            Some("--enable-native-access=ALL-UNNAMED")
+        );
+        assert_eq!(
+            native_access_flag(25, &[]).as_deref(),
+            Some("--enable-native-access=ALL-UNNAMED")
+        );
+        assert_eq!(native_access_flag(21, &[]), None);
+        let fixed = vec!["--enable-native-access=ALL-UNNAMED".to_string()];
+        assert_eq!(native_access_flag(25, &fixed), None);
     }
 }
