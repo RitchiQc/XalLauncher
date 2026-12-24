@@ -49,10 +49,13 @@ function makeInfo(overrides: Partial<PerfBundleInfo> = {}): PerfBundleInfo {
       label: "Performance (Vulkan)",
       description: "Pack performance",
       compose: false,
+      nativeVulkan: true,
+      disabled: false,
+      disabledReason: "",
       warning: "",
       entries: [
-        { slug: "sodium", name: "Sodium", version: "0.8.15+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "", conflicts: [] },
-        { slug: "modernfix", name: "ModernFix", version: "", note: "", group: "required", installed: false, provider: "curseforge", repo: "", conflicts: [] },
+        { slug: "sodium", name: "Sodium", version: "0.8.12+mc1.21.11", note: "Rendu du terrain", group: "required", installed: true, provider: "modrinth", repo: "", conflicts: [] },
+        { slug: "modernfix-mvus", name: "ModernFix-mVUS", version: "5.26.3-build.2", note: "", group: "required", installed: false, provider: "modrinth", repo: "", conflicts: [] },
         { slug: "debugify", name: "Debugify", version: "1.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: [] },
         { slug: "cull-fewer-leaves", name: "Cull Fewer Leaves", version: "1.1.2+1.21.11", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: ["moreculling"] },
         { slug: "moreculling", name: "More Culling", version: "1.6.2", note: "", group: "optional", installed: false, provider: "modrinth", repo: "", conflicts: [] },
@@ -120,13 +123,13 @@ describe("PerfBundlePanel", () => {
     mocks.listen.mockResolvedValue(() => undefined);
   });
 
-  it("affiche les badges Installé/Absent, les fournisseurs CurseForge et GitHub", async () => {
+  it("affiche les badges Installé/Absent et les fournisseurs GitHub", async () => {
     render(<PerfBundlePanel instanceId="instance-1" />);
 
     expect(await screen.findByText("Sodium")).toBeInTheDocument();
     expect(screen.getByText("Installé")).toHaveClass("perf-badge", "ok");
     expect(screen.getAllByText("Absent")[0]).toHaveClass("perf-badge");
-    expect(screen.getByText("CurseForge")).toBeInTheDocument();
+
     expect(screen.getByText("GitHub · RitchiQc/XalVulkan")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /^Voxy/ })).toBeInTheDocument();
   });
@@ -137,7 +140,7 @@ describe("PerfBundlePanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Convertir en XalPackPerf" }));
 
     await waitFor(() => expect(mocks.convertInstanceToPerf).toHaveBeenCalledWith(
-      "instance-1", "vulkan", [], false, false, false, false, true,
+      "instance-1", "vulkan", [], false, false, false,
     ));
     expect(await screen.findByText(/Installés : 1/)).toBeInTheDocument();
     await waitFor(() => expect(mocks.perfBundleInfo).toHaveBeenCalledTimes(2));
@@ -248,18 +251,29 @@ describe("PerfBundlePanel", () => {
     expect(screen.getByText(/Doublons écartés vers mods-disabled/)).toBeInTheDocument();
   });
 
-  it("affiche l’avertissement de perte de FPS du profil Vulkan + Shaders", async () => {
+  it("grise le profil Vulkan + Shaders avec une infobulle", async () => {
     const base = makeInfo();
     mocks.perfBundleInfo.mockResolvedValue({
       ...base,
       profiles: [
         ...base.profiles,
-        { key: "vulkan-shaders", label: "Vulkan + Shaders", description: "Avec Iris", compose: true, warning: "Perte de FPS attendue (~30 à 50 %)", entries: [] },
+        {
+          key: "vulkan-shaders",
+          label: "Vulkan + Shaders",
+          description: "Avec Iris",
+          compose: true,
+          nativeVulkan: false,
+          disabled: true,
+          disabledReason: "Iris Vulkan est en cours de développement — bientôt disponible.",
+          warning: "",
+          entries: [],
+        },
       ],
     });
     render(<PerfBundlePanel instanceId="instance-1" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Vulkan + Shaders" }));
-    expect(await screen.findByText("Perte de FPS attendue (~30 à 50 %)")).toBeInTheDocument();
+    const button = await screen.findByRole("button", { name: "Vulkan + Shaders" });
+    expect(button).toBeDisabled();
+    expect(button.parentElement).toHaveAttribute("title", "Iris Vulkan est en cours de développement — bientôt disponible.");
   });
 });

@@ -18,13 +18,21 @@ export function PerfInstanceDialog({ onClose, onCreated }: { onClose: () => void
   const [busy, setBusy] = useState(false);
   const [packProgress, setPackProgress] = useState<{ label: string; current: number; total: number }>();
 
+  function firstEnabledProfile(profiles: PerfBundleProfile[]) {
+    return profiles.find((item) => !item.disabled)?.key ?? profiles[0]?.key ?? "";
+  }
+
   useEffect(() => {
     let active = true;
     void api.perfBundleCatalog()
       .then((value) => {
         if (!active) return;
         setCatalog(value);
-        setProfile((current) => current || value.profiles[0]?.key || "");
+        setProfile((current) => {
+          const entry = value.profiles.find((item) => item.key === current);
+          if (entry && !entry.disabled) return current;
+          return firstEnabledProfile(value.profiles);
+        });
       })
       .catch(() => { if (active) setCatalog(null); });
     return () => { active = false; };
@@ -71,12 +79,16 @@ export function PerfInstanceDialog({ onClose, onCreated }: { onClose: () => void
       </label>
       {catalog ? <>
         <div className="perf-profiles">
-          {catalog.profiles.map((item) => <Button
-            key={item.key}
-            variant={item.key === profile ? "primary" : "secondary"}
-            disabled={busy}
-            onClick={() => setProfile(item.key)}
-          >{item.label}</Button>)}
+          {catalog.profiles.map((item) => {
+            const button = <Button
+              variant={item.key === profile ? "primary" : "secondary"}
+              disabled={busy || item.disabled}
+              onClick={() => setProfile(item.key)}
+            >{item.label}</Button>;
+            return item.disabled
+              ? <span key={item.key} className="perf-profile-disabled" title={item.disabledReason || t("perf.comingSoon")}>{button}</span>
+              : <span key={item.key}>{button}</span>;
+          })}
         </div>
         {current ? <p className="muted">{current.description}</p> : null}
         {needsCurseforge ? <p className="module-warning">{t("perf.needCurseforgeKey")}</p> : null}

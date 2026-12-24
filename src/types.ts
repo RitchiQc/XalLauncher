@@ -529,6 +529,9 @@ export interface PerfBundleProfile {
   label: string;
   description: string;
   compose: boolean;
+  nativeVulkan: boolean;
+  disabled: boolean;
+  disabledReason: string;
   warning: string;
   entries: PerfBundleEntry[];
 }

@@ -292,6 +292,9 @@
 
 .perf-panel{margin-bottom:18px}
 .perf-profiles{display:flex;flex-wrap:wrap;gap:8px}
+.perf-profiles>span{display:inline-flex}
+.perf-profile-disabled{cursor:not-allowed}
+.perf-profile-disabled button{pointer-events:none}
 .perf-group{display:flex;flex-direction:column;gap:8px}
 .perf-group h4{margin:0;font:700 9px 'Manrope',sans-serif;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
 .perf-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}

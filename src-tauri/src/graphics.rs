@@ -63,6 +63,24 @@ pub fn version_at_least(version: &str, major: u32, minor: u32) -> bool {
     (parsed_major, parsed_minor) >= (major, minor)
 }
 
+/// Compare une version `majeure.mineure.patch` (suffixes `+build`/`-beta` ignorés).
+pub fn version_at_least_patch(version: &str, major: u32, minor: u32, patch: u32) -> bool {
+    let mut parts = version.trim().split('.');
+    let number = |value: Option<&str>| -> u32 {
+        value
+            .map(|item| {
+                item.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse::<u32>()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    };
+    let actual = (number(parts.next()), number(parts.next()), number(parts.next()));
+    actual >= (major, minor, patch)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModClass {

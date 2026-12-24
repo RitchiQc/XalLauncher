@@ -62,8 +62,6 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
   const [experimental, setExperimental] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
   const [backup, setBackup] = useState(false);
-  const [strict, setStrict] = useState(false);
-  const [applySettings, setApplySettings] = useState(true);
   const [busy, setBusy] = useState(false);
   const [packProgress, setPackProgress] = useState<{ label: string; current: number; total: number }>();
   const [convertReport, setConvertReport] = useState<PerfBundleConvertReport | null>(null);
@@ -73,9 +71,20 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     [info, profile],
   );
 
+  function firstEnabledProfile(profiles: PerfBundleProfile[], preferred?: string | null) {
+    return profiles.find((item) => item.key === preferred && !item.disabled)?.key
+      ?? profiles.find((item) => !item.disabled)?.key
+      ?? profiles[0]?.key
+      ?? "";
+  }
+
   function applyInfo(value: PerfBundleInfo) {
     setInfo(value);
-    setProfile((currentProfile) => currentProfile || value.selectedProfile || value.profiles[0]?.key || "");
+    setProfile((currentProfile) => {
+      const currentEntry = value.profiles.find((item) => item.key === currentProfile);
+      if (currentEntry && !currentEntry.disabled) return currentProfile;
+      return firstEnabledProfile(value.profiles, value.selectedProfile);
+    });
     setOptional(value.selectedOptional ?? []);
     setExperimental(Boolean(value.selectedExperimental));
   }
@@ -142,7 +151,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     setConvertReport(null);
     setPackProgress(undefined);
     const result = await perform(
-      () => api.convertInstanceToPerf(instanceId, profile, optional, experimental, duplicate, backup, strict, applySettings),
+      () => api.convertInstanceToPerf(instanceId, profile, optional, experimental, duplicate, backup),
       t("perf.converted"),
     );
     setBusy(false);
@@ -172,12 +181,16 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     </header>
     {!info.supported ? <p className="muted">{t("perf.unsupported")}</p> : <>
       <div className="perf-profiles">
-        {info.profiles.map((item) => <Button
-          key={item.key}
-          variant={item.key === profile ? "primary" : "secondary"}
-          disabled={busy}
-          onClick={() => setProfile(item.key)}
-        >{item.label}</Button>)}
+        {info.profiles.map((item) => {
+          const button = <Button
+            variant={item.key === profile ? "primary" : "secondary"}
+            disabled={busy || item.disabled}
+            onClick={() => setProfile(item.key)}
+          >{item.label}</Button>;
+          return item.disabled
+            ? <span key={item.key} className="perf-profile-disabled" title={item.disabledReason || t("perf.comingSoon")}>{button}</span>
+            : <span key={item.key}>{button}</span>;
+        })}
       </div>
       {current ? <p className="muted">{current.description}</p> : null}
       {current?.warning ? <p className="module-warning">{current.warning}</p> : null}
@@ -219,11 +232,10 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         <h4>{t("perf.convert")}</h4>
         <Toggle checked={duplicate} disabled={busy} onChange={setDuplicate} label={t("perf.convertDuplicate")} hint={duplicate ? t("perf.convertDuplicateHint") : undefined} />
         {!duplicate ? <Toggle checked={backup} disabled={busy} onChange={setBackup} label={t("perf.convertBackup")} /> : null}
-        <Toggle checked={strict} disabled={busy} onChange={setStrict} label={t("perf.convertStrict")} />
-        <Toggle checked={applySettings} disabled={busy} onChange={setApplySettings} label={t("perf.convertSettings")} />
+        <p className="muted">{t("perf.quarantineHint")}</p>
       </div>
       <div className="perf-actions">
-        <Button loading={busy} disabled={busy} onClick={() => void convert()}><Download size={16} />{t("perf.convertAction")}</Button>
+        <Button loading={busy} disabled={busy || Boolean(current?.disabled)} onClick={() => void convert()}><Download size={16} />{t("perf.convertAction")}</Button>
       </div>
       {busy && packProgress ? <ProgressBar
         value={packProgress.total ? (packProgress.current / packProgress.total) * 100 : 0}

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { t } from "@/i18n/translate";
 import { api, errorMessage } from "@/lib/api";
 import { confirmAction } from "@/lib/dialog";
-import { graphicsWarningMessage } from "@/lib/graphics";
+
 import { inputFrom } from "@/lib/instanceInput";
 import { gcPresetInfo, javaUpgradeWarning } from "@/lib/java";
 import { findUpdate, skipUpdateVersion, skippedUpdateVersion, updateInfo, type UpdateInfo } from "@/lib/updates";
@@ -354,18 +354,12 @@ export function LauncherProvider({ children }: { children: ReactNode }) {
   const startGame = useCallback(async (instanceId: string, serverAddress?: string): Promise<boolean> => {
     if (!activeAccountId) { notify(t("launch.noAccount"), "error"); return false; }
     try {
-      const decision = await api.graphicsDecision(instanceId).catch(() => undefined);
-      const instance = instances.find((item) => item.id === instanceId);
-      if (decision && decision.warnings.length && instance) {
-        const confirmed = await confirmAction(graphicsWarningMessage(decision, instance.versionId), t("graphics.warning.title"), "warning");
-        if (!confirmed) return false;
-      }
       await api.launch(instanceId, activeAccountId, serverAddress);
       setRunning((items) => new Set(items).add(instanceId));
       reachedGameRef.current.delete(instanceId);
       return true;
     } catch (error) { notify(errorMessage(error), "error"); return false; }
-  }, [activeAccountId, instances, notify]);
+  }, [activeAccountId, notify]);
   const stopGame = useCallback(async (instanceId: string) => {
     stoppingRef.current.add(instanceId);
     try { await api.stop(instanceId); }

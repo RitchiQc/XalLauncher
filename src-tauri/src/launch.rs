@@ -544,6 +544,64 @@ pub(crate) fn xalvulkan_compose_flags(
     vec!["-Dxalvulkan.compose=auto".to_string()]
 }
 
+/// Flags JVM du Vulkan natif XalVulkan pour les instances XalPackPerf (`vulkan`).
+/// Renvoie une liste vide si la version de Minecraft, le profil, la version de
+/// XalVulkan ou les mods installés ne permettent pas le chemin natif.
+pub(crate) fn xalvulkan_native_flags(
+    instance: &crate::models::Instance,
+    game_dir: &Path,
+    jvm: &[String],
+) -> Vec<String> {
+    if instance.version_id != "1.21.11" {
+        return Vec::new();
+    }
+    let Some(profile) = instance.perf_profile.as_deref() else {
+        return Vec::new();
+    };
+    if !crate::perf_bundle::is_native_vulkan_profile(profile) {
+        return Vec::new();
+    }
+    if jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dxalvulkan.blaze="))
+    {
+        return Vec::new();
+    }
+    let mods = crate::graphics::read_mods(game_dir);
+    let Some(xalvulkan) = mods
+        .iter()
+        .find(|module| module.id.eq_ignore_ascii_case("xalvulkan"))
+    else {
+        return Vec::new();
+    };
+    if !crate::graphics::version_at_least_patch(&xalvulkan.version, 0, 19, 67) {
+        return Vec::new();
+    }
+    if mods.iter().any(|module| {
+        let id = module.id.to_ascii_lowercase();
+        id == "voxy" || id == "iris"
+    }) {
+        return Vec::new();
+    }
+    if !mods
+        .iter()
+        .any(|module| module.id.eq_ignore_ascii_case("sodium"))
+    {
+        return Vec::new();
+    }
+    let mut flags = vec![
+        "-Dxalvulkan.blaze=vulkan".to_string(),
+        "-Dxalvulkan.blaze.sodium".to_string(),
+    ];
+    if !jvm
+        .iter()
+        .any(|argument| argument.starts_with("-Dorg.lwjgl.system.stackSize="))
+    {
+        flags.push(format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}"));
+    }
+    flags
+}
+
 /// Pile native accordée à LWJGL (Kio) : le défaut de 64 Kio déborde pendant la
 /// sonde Vulkan de XalVulkan avec certains pilotes NVIDIA (« Out of stack space »).
 pub(crate) const LWJGL_STACK_KIB: u32 = 512;
@@ -628,6 +686,7 @@ pub async fn launch_instance(
     // Un mod installé peut exiger un loader ou un Java plus récents : message clair
     // plutôt que l'écran rouge de Fabric ou une erreur cryptique au démarrage.
     let preflight_dir = state.store.game_dir(&id);
+    crate::perf_bundle::enforce_perf_compatibility(&instance, &preflight_dir);
     crate::perf_bundle::check_requirements(&instance, &preflight_dir, java_major)?;
     let java = match &instance.java_path {
         Some(path) if path.is_file() => path.clone(),
@@ -767,13 +826,18 @@ pub async fn launch_instance(
             .map_err(|error| AppError::new(format!("Arguments JVM invalides : {error}")))?;
         jvm.extend(custom);
     }
-    let compose_flags = xalvulkan_compose_flags(
-        &instance.version_id,
-        instance.graphics_mode,
-        &game_dir,
-        &jvm,
-    );
-    jvm.extend(compose_flags);
+    let native_flags = xalvulkan_native_flags(&instance, &game_dir, &jvm);
+    let native_vulkan = !native_flags.is_empty();
+    jvm.extend(native_flags);
+    if !native_vulkan {
+        let compose_flags = xalvulkan_compose_flags(
+            &instance.version_id,
+            instance.graphics_mode,
+            &game_dir,
+            &jvm,
+        );
+        jvm.extend(compose_flags);
+    }
     if let Some(flag) = lwjgl_stack_flag(
         &instance.version_id,
         instance.graphics_mode,
@@ -1281,7 +1345,8 @@ mod tests {
     use super::{
         ignore_game_jar, lwjgl_stack_flag, native_access_flag, needs_discord_hint,
         quick_play_supported, rules_allow, server_arguments, substitute, validate_artifact_path,
-        xalvulkan_compose_flags, DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
+        xalvulkan_compose_flags, xalvulkan_native_flags, DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB,
+        VANILLA_MAIN_CLASS,
     };
     use crate::models::GraphicsMode;
     use serde_json::json;
@@ -1427,6 +1492,106 @@ mod tests {
         assert!(
             xalvulkan_compose_flags("1.21.11", GraphicsMode::Vulkan, empty.path(), &[]).is_empty()
         );
+    }
+
+    fn write_test_mod(mods: &std::path::Path, file_name: &str, id: &str, version: &str) {
+        let file = fs::File::create(mods.join(file_name)).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(format!(r#"{{"schemaVersion":1,"id":"{id}","version":"{version}"}}"#).as_bytes())
+            .unwrap();
+        zip.finish().unwrap();
+    }
+
+    fn perf_instance(profile: &str) -> crate::models::Instance {
+        serde_json::from_value(json!({
+            "id": "i",
+            "name": "n",
+            "versionId": "1.21.11",
+            "loader": "fabric",
+            "loaderVersion": "0.20.1",
+            "color": "#fff",
+            "memoryMin": 512,
+            "memoryMax": 4096,
+            "resolutionWidth": 1280,
+            "resolutionHeight": 720,
+            "fullscreen": false,
+            "closeOnLaunch": false,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "perfProfile": profile
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn xalvulkan_native_flags_for_perf_pack() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        write_test_mod(&mods, "xalvulkan-0.19.67+1.21.11.jar", "xalvulkan", "0.19.67+1.21.11");
+        write_test_mod(&mods, "sodium-0.8.12.jar", "sodium", "0.8.12+mc1.21.11");
+
+        let instance = perf_instance("vulkan");
+        let flags = xalvulkan_native_flags(&instance, directory.path(), &[]);
+        assert_eq!(
+            flags,
+            vec![
+                "-Dxalvulkan.blaze=vulkan".to_string(),
+                "-Dxalvulkan.blaze.sodium".to_string(),
+                format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}"),
+            ]
+        );
+        let stacked = vec![format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}")];
+        assert_eq!(
+            xalvulkan_native_flags(&instance, directory.path(), &stacked).len(),
+            2
+        );
+        // Override manuel respecté.
+        let manual = vec!["-Dxalvulkan.blaze=opengl".to_string()];
+        assert!(xalvulkan_native_flags(&instance, directory.path(), &manual).is_empty());
+        // Profil shaders désactivé / non natif.
+        assert!(xalvulkan_native_flags(
+            &perf_instance("vulkan-shaders"),
+            directory.path(),
+            &[]
+        )
+        .is_empty());
+        assert!(xalvulkan_native_flags(
+            &crate::models::Instance {
+                perf_profile: None,
+                ..perf_instance("vulkan")
+            },
+            directory.path(),
+            &[]
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn xalvulkan_native_flags_require_recent_xalvulkan_sodium_and_no_blockers() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        write_test_mod(&mods, "xalvulkan-old.jar", "xalvulkan", "0.19.65+1.21.11");
+        write_test_mod(&mods, "sodium.jar", "sodium", "0.8.12+mc1.21.11");
+        let instance = perf_instance("vulkan");
+        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+
+        // XalVulkan récent mais Sodium absent.
+        fs::remove_file(mods.join("xalvulkan-old.jar")).unwrap();
+        fs::remove_file(mods.join("sodium.jar")).unwrap();
+        write_test_mod(&mods, "xalvulkan.jar", "xalvulkan", "0.19.67+1.21.11");
+        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        write_test_mod(&mods, "sodium.jar", "sodium", "0.8.12+mc1.21.11");
+        assert!(!xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+
+        // Iris ou Voxy installés : pas de natif.
+        write_test_mod(&mods, "iris.jar", "iris", "1.10.8+mc1.21.11");
+        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        fs::remove_file(mods.join("iris.jar")).unwrap();
+        write_test_mod(&mods, "voxy.jar", "voxy", "0.2.16-beta");
+        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
     }
 
     #[test]

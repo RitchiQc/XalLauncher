@@ -45,9 +45,17 @@ struct Profile {
     description: String,
     #[serde(default)]
     extends: Option<String>,
-    /// Composition GL → Vulkan 1:1 demandée par ce profil (`false` = rendu OpenGL natif).
+    /// Composition GL → Vulkan 1:1 demandée par ce profil.
     #[serde(default)]
     compose: bool,
+    /// Profil en Vulkan natif XalVulkan (Blaze3D + Sodium-Vulkan).
+    #[serde(default)]
+    native_vulkan: bool,
+    /// Profil temporairement désactivé dans l'interface.
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    disabled_reason: String,
     /// Avertissement affiché pour ce profil (ex. perte de FPS attendue).
     #[serde(default)]
     warning: String,
@@ -145,6 +153,9 @@ pub struct ProfileInfo {
     label: String,
     description: String,
     compose: bool,
+    native_vulkan: bool,
+    disabled: bool,
+    disabled_reason: String,
     warning: String,
     entries: Vec<BundleEntry>,
 }
@@ -465,13 +476,53 @@ fn supports(bundle: &Bundle, instance: &crate::models::Instance) -> bool {
             .any(|version| version == &instance.version_id)
 }
 
-/// Composition GL → Vulkan 1:1 du profil (`false` par défaut : rendu OpenGL natif).
-fn profile_compose(bundle: &Bundle, key: &str) -> bool {
+
+/// Profil en Vulkan natif XalVulkan (Blaze3D + Sodium-Vulkan).
+fn profile_native_vulkan(bundle: &Bundle, key: &str) -> bool {
     bundle
         .profiles
         .iter()
         .find(|profile| profile.key == key)
-        .is_some_and(|profile| profile.compose)
+        .is_some_and(|profile| profile.native_vulkan)
+}
+
+/// Profil en Vulkan natif XalVulkan (accessible au lanceur).
+pub(crate) fn is_native_vulkan_profile(key: &str) -> bool {
+    bundle()
+        .ok()
+        .is_some_and(|bundle| profile_native_vulkan(&bundle, key))
+}
+
+/// Raison de désactivation d'un profil (lui-même ou un parent `extends`).
+fn profile_disabled_reason(bundle: &Bundle, key: &str) -> Option<String> {
+    let mut current = Some(key.to_string());
+    let mut depth = 0;
+    while let Some(name) = current {
+        if depth > 8 {
+            break;
+        }
+        depth += 1;
+        let Some(profile) = bundle.profiles.iter().find(|profile| profile.key == name) else {
+            break;
+        };
+        if profile.disabled {
+            let reason = profile.disabled_reason.trim();
+            return Some(if reason.is_empty() {
+                format!("Le profil {} est temporairement désactivé", profile.label)
+            } else {
+                reason.to_string()
+            });
+        }
+        current = profile.extends.clone();
+    }
+    None
+}
+
+fn ensure_profile_enabled(bundle: &Bundle, key: &str) -> Result<()> {
+    if let Some(reason) = profile_disabled_reason(bundle, key) {
+        return Err(AppError::new(reason));
+    }
+    Ok(())
 }
 
 fn emit_progress(app: &AppHandle, label: &str, current: u64, total: u64) {
@@ -702,6 +753,9 @@ pub fn perf_bundle_info(
                 label: profile.label.clone(),
                 description: profile.description.clone(),
                 compose: profile.compose,
+                native_vulkan: profile.native_vulkan,
+                disabled: profile.disabled,
+                disabled_reason: profile.disabled_reason.clone(),
                 warning: profile.warning.clone(),
                 entries: build_entries(&flat, Some(&index)),
             }
@@ -804,6 +858,9 @@ pub fn perf_bundle_catalog(state: tauri::State<'_, crate::AppState>) -> Result<B
                 label: profile.label.clone(),
                 description: profile.description.clone(),
                 compose: profile.compose,
+                native_vulkan: profile.native_vulkan,
+                disabled: profile.disabled,
+                disabled_reason: profile.disabled_reason.clone(),
                 warning: profile.warning.clone(),
                 entries: build_entries(&flat, None),
             }
@@ -1283,6 +1340,7 @@ async fn install_profile(
             instance.version_id, instance.loader
         )));
     }
+    ensure_profile_enabled(&bundle, profile)?;
     let flat = flatten(&bundle, profile)?;
     let optional = sanitize_optional(optional, &optional_slugs(&bundle));
     let (selected, conflicts) = select_entries(&flat, &optional, experimental);
@@ -1332,6 +1390,11 @@ async fn install_profile(
     }
     cleanup_disabled_duplicates(&game_dir);
     report.disabled = disable_conflicting_entries(&game_dir, &report.conflicts);
+    for file in quarantine_incompatible(&game_dir, profile) {
+        if !report.disabled.contains(&file) {
+            report.disabled.push(file);
+        }
+    }
     report.warnings = breaks_conflicts(&game_dir);
 
     Ok(report)
@@ -1638,7 +1701,9 @@ async fn apply_requirements(
     Ok(())
 }
 
+
 /// Fichiers de `mods/` contenant au moins un mod écarté.
+#[cfg(test)]
 fn excluded_jar_files(game_dir: &Path, excluded: &[graphics::ExcludedMod]) -> Vec<String> {
     if excluded.is_empty() {
         return Vec::new();
@@ -1679,6 +1744,85 @@ fn disable_jars(game_dir: &Path, files: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// IDs de mods autorisés pour un profil PerfPack (mods du manifeste + jars locaux) et IDs bloqués.
+fn profile_allowed_ids(bundle: &Bundle, profile: &str) -> (HashSet<String>, HashSet<String>) {
+    let mut allowed = HashSet::new();
+    let mut blocked = HashSet::new();
+    if let Ok(flat) = flatten(bundle, profile) {
+        for entry in flat
+            .required
+            .iter()
+            .chain(flat.optional.iter())
+            .chain(flat.experimental.iter())
+        {
+            let id = if entry.mod_id.is_empty() {
+                entry.slug.clone()
+            } else {
+                entry.mod_id.clone()
+            };
+            allowed.insert(id.to_ascii_lowercase());
+        }
+    }
+    for module in &bundle.local {
+        allowed.insert(module.id.to_ascii_lowercase());
+    }
+    allowed.insert("xallib".to_string());
+    if profile_native_vulkan(bundle, profile) {
+        for id in ["iris", "voxy"] {
+            allowed.remove(id);
+            blocked.insert(id.to_string());
+        }
+    } else {
+        blocked.insert("voxy".to_string());
+    }
+    (allowed, blocked)
+}
+
+/// Allowlist stricte PerfPack : tout jar hors manifeste (ou bloqué pour ce profil) part dans
+/// `mods-disabled/` (réversible, jamais supprimé).
+fn quarantine_incompatible(game_dir: &Path, profile: &str) -> Vec<String> {
+    let Ok(bundle) = bundle() else {
+        return Vec::new();
+    };
+    let (allowed, blocked) = profile_allowed_ids(&bundle, profile);
+    let mut files: Vec<String> = Vec::new();
+    for jar in graphics::read_mod_jars(game_dir) {
+        let allowed_jar = !jar.mods.is_empty()
+            && jar.mods.iter().all(|module| {
+                let id = module.id.to_ascii_lowercase();
+                !blocked.contains(&id) && allowed.contains(&id)
+            });
+        if !allowed_jar && !files.contains(&jar.file_name) {
+            files.push(jar.file_name);
+        }
+    }
+    if files.is_empty() {
+        return files;
+    }
+    match disable_jars(game_dir, &files) {
+        Ok(()) => files,
+        Err(error) => {
+            tracing::warn!("Quarantaine des mods ignorée : {error}");
+            Vec::new()
+        }
+    }
+}
+
+/// Applique l'allowlist du profil PerfPack avant lancement (mods incompatibles déplacés).
+pub(crate) fn enforce_perf_compatibility(instance: &Instance, game_dir: &Path) -> Vec<String> {
+    let Some(profile) = instance.perf_profile.as_deref() else {
+        return Vec::new();
+    };
+    let moved = quarantine_incompatible(game_dir, profile);
+    if !moved.is_empty() {
+        tracing::info!(
+            "XalPackPerf ({profile}) : mods déplacés dans mods-disabled : {}",
+            moved.join(", ")
+        );
+    }
+    moved
+}
+
 #[tauri::command]
 pub async fn install_perf_bundle(
     id: String,
@@ -1706,8 +1850,6 @@ pub async fn convert_instance_to_perf(
     experimental: bool,
     duplicate: bool,
     backup: bool,
-    strict: bool,
-    apply_settings: bool,
     app: AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<ConvertReport> {
@@ -1720,6 +1862,7 @@ pub async fn convert_instance_to_perf(
         )));
     }
     flatten(&bundle, &profile)?;
+    ensure_profile_enabled(&bundle, &profile)?;
 
     let mut backup_name = None;
     let target = if duplicate {
@@ -1765,12 +1908,11 @@ pub async fn convert_instance_to_perf(
 
     emit_progress(&app, "Mise à l'écart des mods incompatibles", 0, 1);
     let game_dir = state.store.game_dir(&target.id);
-    let (_, excluded) =
-        graphics::partition_mods(&target.version_id, &graphics::read_mods(&game_dir), strict);
+    let (_, known_excluded) =
+        graphics::partition_mods(&target.version_id, &graphics::read_mods(&game_dir), true);
     let keys = vec![profile.clone()];
-    let excluded = filter_excluded(excluded, &pack_mod_ids(&bundle, &keys));
-    let jars = excluded_jar_files(&game_dir, &excluded);
-    disable_jars(&game_dir, &jars)?;
+    let excluded = filter_excluded(known_excluded, &pack_mod_ids(&bundle, &keys));
+    let mut disabled_files = quarantine_incompatible(&game_dir, &profile);
     emit_progress(&app, "Mise à l'écart des mods incompatibles", 1, 1);
 
     let report = install_profile(
@@ -1786,18 +1928,9 @@ pub async fn convert_instance_to_perf(
     emit_progress(&app, "Application des réglages", 0, 1);
     let mut instance = target;
     let selected_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
-    if apply_settings {
-        instance.modules.performance = true;
-        // Le profil pilote le mode graphique : composition GL → Vulkan (1:1) uniquement
-        // pour « Vulkan + Shaders » ; « Performance (Vulkan) » reste en OpenGL natif
-        // (aucun coût de copie, FPS maximaux, Voxy compatible).
-        instance.graphics_mode = if profile_compose(&bundle, &profile) {
-            GraphicsMode::Vulkan
-        } else {
-            GraphicsMode::OpenGl
-        };
-        instance.perf_profile = Some(profile.clone());
-    }
+    instance.modules.performance = true;
+    instance.graphics_mode = GraphicsMode::Vulkan;
+    instance.perf_profile = Some(profile.clone());
     instance.perf_optional = selected_optional;
     instance.perf_experimental = experimental;
     let mut instances = state.store.instances()?;
@@ -1820,8 +1953,11 @@ pub async fn convert_instance_to_perf(
     .await?;
     let instance = state.store.instance(&instance.id)?;
 
-    let mut disabled_files = jars;
-    disabled_files.extend(report.disabled.iter().cloned());
+    for file in &report.disabled {
+        if !disabled_files.contains(file) {
+            disabled_files.push(file.clone());
+        }
+    }
 
     Ok(ConvertReport {
         instance,
@@ -1856,6 +1992,7 @@ pub async fn create_perf_instance(
         .cloned()
         .ok_or_else(|| AppError::new("Manifeste du pack sans version Minecraft"))?;
     flatten(&bundle, &profile)?;
+    ensure_profile_enabled(&bundle, &profile)?;
     emit_progress(&app, "Création de l'instance", 0, 1);
     let loaders = crate::versions::loader_versions(&state, Loader::Fabric, &version).await?;
     let loader_version = loaders
@@ -1891,7 +2028,7 @@ pub async fn create_perf_instance(
         jvm_arguments: String::new(),
         server_address: None,
         modules,
-        graphics_mode: GraphicsMode::Auto,
+        graphics_mode: GraphicsMode::Vulkan,
     };
     let mut instance = crate::instances::create_instance_in_store(input, &state.store)?;
     emit_progress(&app, "Création de l'instance", 1, 1);
@@ -1911,11 +2048,7 @@ pub async fn create_perf_instance(
     instance.perf_profile = Some(profile.clone());
     instance.perf_optional = sanitize_optional(&optional, &optional_slugs(&bundle));
     instance.perf_experimental = experimental;
-    instance.graphics_mode = if profile_compose(&bundle, &profile) {
-        GraphicsMode::Vulkan
-    } else {
-        GraphicsMode::OpenGl
-    };
+    instance.graphics_mode = GraphicsMode::Vulkan;
     let mut instances = state.store.instances()?;
     if let Some(existing) = instances.iter_mut().find(|item| item.id == instance.id) {
         *existing = instance.clone();
@@ -1975,10 +2108,12 @@ pub fn open_perf_local_dir(id: String, state: tauri::State<'_, crate::AppState>)
 mod tests {
     use super::{
         breaks_conflicts, bundle, check_requirements, cleanup_disabled_duplicates,
-        dedupe_pack_jars, disable_conflicting_entries, disable_jars, excluded_jar_files,
+        dedupe_pack_jars, disable_conflicting_entries, disable_jars, ensure_profile_enabled,
+        excluded_jar_files,
         filter_excluded, find_local_jar, flatten, is_installed, jar_requirements, local_dir,
-        matches_local_jar, pack_mod_ids, pinned_mods, profile_compose, requirement_bound,
-        sanitize_optional, select_entries, selection_overrides, version_at_least, version_matches,
+        matches_local_jar, pack_mod_ids, pinned_mods, profile_native_vulkan, quarantine_incompatible,
+        requirement_bound, sanitize_optional, select_entries, selection_overrides, version_at_least,
+        version_matches,
         version_parts, Entry, PackRequirements,
     };
 
@@ -2045,15 +2180,30 @@ mod tests {
     }
 
     #[test]
-    fn manifest_declares_curseforge_provider_for_modernfix() {
+    fn manifest_uses_modernfix_mvus_and_pins_sodium_0812() {
         let bundle = bundle().unwrap();
         let flat = flatten(&bundle, "vulkan").unwrap();
         let modernfix = flat
             .required
             .iter()
-            .find(|entry| entry.slug == "modernfix")
-            .expect("ModernFix doit être requis");
-        assert!(modernfix.is_curseforge());
+            .find(|entry| entry.slug == "modernfix-mvus")
+            .expect("ModernFix-mVUS doit être requis");
+        assert!(!modernfix.is_curseforge());
+        assert_eq!(modernfix.mod_id, "modernfix");
+        assert_eq!(modernfix.version_id.as_deref(), Some("QrRIY2rV"));
+        let sodium = flat
+            .required
+            .iter()
+            .find(|entry| entry.slug == "sodium")
+            .expect("Sodium doit être requis");
+        assert_eq!(sodium.version_id.as_deref(), Some("NFkjnzWE"));
+        assert_eq!(sodium.version, "0.8.12+mc1.21.11");
+        let extra = flat
+            .required
+            .iter()
+            .find(|entry| entry.slug == "sodium-extra")
+            .expect("Sodium Extra doit être requis");
+        assert_eq!(extra.version_id.as_deref(), Some("zmsIDdn6"));
         assert!(bundle.manual.is_empty());
     }
 
@@ -2383,7 +2533,7 @@ mod tests {
     }
 
     #[test]
-    fn voxy_pins_sodium_and_sodium_extra() {
+    fn sodium_is_pinned_for_every_selection() {
         let bundle = bundle().unwrap();
         let flat = flatten(&bundle, "vulkan").unwrap();
         let voxy = flat
@@ -2392,35 +2542,19 @@ mod tests {
             .find(|entry| entry.slug == "voxy")
             .expect("Voxy doit être optionnel");
         assert_eq!(voxy.version_id.as_deref(), Some("H3w2nVdU"));
-        assert_eq!(
-            voxy.pins.get("sodium").map(String::as_str),
-            Some("NFkjnzWE")
-        );
-        assert_eq!(
-            voxy.pins.get("sodium-extra").map(String::as_str),
-            Some("zmsIDdn6")
-        );
 
-        let both = vec!["moreculling".to_string(), "voxy".to_string()];
-        let (selected, _) = select_entries(&flat, &both, false);
-        let overrides = selection_overrides(&selected);
-        assert_eq!(overrides.get("voxy").map(String::as_str), Some("H3w2nVdU"));
-        assert_eq!(
-            overrides.get("sodium").map(String::as_str),
-            Some("NFkjnzWE")
-        );
-        assert_eq!(
-            overrides.get("sodium-extra").map(String::as_str),
-            Some("zmsIDdn6")
-        );
-
-        // Sans Voxy, Sodium et Sodium Extra restent sur la dernière version compatible.
-        let without = vec!["moreculling".to_string()];
-        let (selected, _) = select_entries(&flat, &without, false);
-        let overrides = selection_overrides(&selected);
-        assert!(!overrides.contains_key("sodium"));
-        assert!(!overrides.contains_key("sodium-extra"));
-        assert!(overrides.is_empty());
+        for selection in [vec!["moreculling".to_string()], vec!["voxy".to_string()]] {
+            let (selected, _) = select_entries(&flat, &selection, false);
+            let overrides = selection_overrides(&selected);
+            assert_eq!(
+                overrides.get("sodium").map(String::as_str),
+                Some("NFkjnzWE")
+            );
+            assert_eq!(
+                overrides.get("sodium-extra").map(String::as_str),
+                Some("zmsIDdn6")
+            );
+        }
     }
 
     #[test]
@@ -2500,16 +2634,16 @@ mod tests {
     }
 
     #[test]
-    fn pins_sodium_when_voxy_is_selected() {
-        let with_voxy = test_instance("0.20.1", None, &["voxy"]);
-        let pinned = pinned_mods(&with_voxy);
-        assert_eq!(pinned.get("sodium").map(String::as_str), Some("NFkjnzWE"));
-        assert_eq!(
-            pinned.get("sodium-extra").map(String::as_str),
-            Some("zmsIDdn6")
-        );
-        let without = test_instance("0.20.1", None, &[]);
-        assert!(pinned_mods(&without).is_empty());
+    fn pins_sodium_and_sodium_extra_for_all_perf_instances() {
+        for optional in [&[][..], &["voxy"][..]] {
+            let instance = test_instance("0.20.1", None, optional);
+            let pinned = pinned_mods(&instance);
+            assert_eq!(pinned.get("sodium").map(String::as_str), Some("NFkjnzWE"));
+            assert_eq!(
+                pinned.get("sodium-extra").map(String::as_str),
+                Some("zmsIDdn6")
+            );
+        }
     }
 
     #[test]
@@ -2552,16 +2686,50 @@ mod tests {
     }
 
     #[test]
-    fn profile_compose_drives_vulkan_presentation() {
+    fn native_vulkan_profile_and_shaders_profile_is_disabled() {
         let bundle = bundle().unwrap();
-        assert!(!profile_compose(&bundle, "vulkan"));
-        assert!(profile_compose(&bundle, "vulkan-shaders"));
-        assert!(!profile_compose(&bundle, "inconnu"));
-        let shaders = bundle
-            .profiles
-            .iter()
-            .find(|profile| profile.key == "vulkan-shaders")
-            .unwrap();
-        assert!(!shaders.warning.is_empty());
+        assert!(profile_native_vulkan(&bundle, "vulkan"));
+        assert!(!profile_native_vulkan(&bundle, "vulkan-shaders"));
+        assert!(ensure_profile_enabled(&bundle, "vulkan").is_ok());
+        assert!(ensure_profile_enabled(&bundle, "vulkan-shaders").is_err());
+    }
+
+    #[test]
+    fn quarantine_keeps_pack_mods_and_moves_iris_voxy_and_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        write_mod_jar(
+            &mods.join("sodium-fabric-0.8.12.jar"),
+            r#"{"schemaVersion":1,"id":"sodium","version":"0.8.12+mc1.21.11"}"#,
+        );
+        write_mod_jar(
+            &mods.join("xalvulkan-0.19.67+1.21.11.jar"),
+            r#"{"schemaVersion":1,"id":"xalvulkan","version":"0.19.67+1.21.11"}"#,
+        );
+        write_mod_jar(
+            &mods.join("iris-1.10.8.jar"),
+            r#"{"schemaVersion":1,"id":"iris","version":"1.10.8+mc1.21.11"}"#,
+        );
+        write_mod_jar(
+            &mods.join("voxy-0.2.16.jar"),
+            r#"{"schemaVersion":1,"id":"voxy","version":"0.2.16-beta"}"#,
+        );
+        write_mod_jar(
+            &mods.join("unknown-mod-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"unknownmod","version":"1.0.0"}"#,
+        );
+        let moved = quarantine_incompatible(directory.path(), "vulkan");
+        assert_eq!(moved.len(), 3);
+        assert!(mods.join("sodium-fabric-0.8.12.jar").is_file());
+        assert!(mods.join("xalvulkan-0.19.67+1.21.11.jar").is_file());
+        for name in [
+            "iris-1.10.8.jar",
+            "voxy-0.2.16.jar",
+            "unknown-mod-1.0.jar",
+        ] {
+            assert!(!mods.join(name).exists());
+            assert!(directory.path().join("mods-disabled").join(name).is_file());
+        }
     }
 }

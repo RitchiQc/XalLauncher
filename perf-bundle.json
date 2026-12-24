@@ -8,16 +8,17 @@
     {
       "key": "vulkan",
       "label": "Performance (Vulkan)",
-      "description": "Pack performance pour Minecraft 1.21.11 en rendu OpenGL natif (Sodium, Lithium…) : aucune composition GL→Vulkan en 1:1, FPS maximaux, Voxy compatible. Pour de l'upscale Vulkan, définissez XALVULKAN_SCALE < 1 (ex. 0.75) dans les arguments JVM de l'instance.",
+      "description": "Pack performance pour Minecraft 1.21.11 en Vulkan natif (XalVulkan Blaze3D + Sodium-Vulkan) : rendu 100% Vulkan, mods incompatibles déplacés automatiquement dans mods-disabled.",
       "compose": false,
+      "native_vulkan": true,
       "required": [
         { "slug": "fabric-api", "mod_id": "fabric-api", "name": "Fabric API", "version": "0.141.7+1.21.11" },
-        { "slug": "sodium", "mod_id": "sodium", "name": "Sodium", "version": "0.8.15+mc1.21.11", "note": "Rendu du terrain (reste sur le chemin OpenGL interne de XalVulkan)" },
+        { "slug": "sodium", "mod_id": "sodium", "name": "Sodium", "version": "0.8.12+mc1.21.11", "version_id": "NFkjnzWE", "note": "Rendu du terrain en Vulkan natif (Sodium-Vulkan, XalVulkan). Épinglé 0.8.12 pour compatibilité." },
         { "slug": "lithium", "mod_id": "lithium", "name": "Lithium", "version": "0.21.4+mc1.21.11", "note": "Ticks et logique serveur/client" },
         { "slug": "immediatelyfast", "mod_id": "immediatelyfast", "name": "ImmediatelyFast", "version": "1.14.4+1.21.11", "note": "Batching du rendu immédiat" },
         { "slug": "entityculling", "mod_id": "entityculling", "name": "EntityCulling", "version": "1.12.3", "note": "Culling des entités hors champ" },
         { "slug": "ferrite-core", "mod_id": "ferritecore", "name": "FerriteCore", "version": "8.2.0", "note": "Empreinte mémoire" },
-        { "slug": "sodium-extra", "mod_id": "sodium-extra", "name": "Sodium Extra", "version": "0.9.6+mc1.21.11" },
+        { "slug": "sodium-extra", "mod_id": "sodium-extra", "name": "Sodium Extra", "version": "0.9.1+mc1.21.11", "version_id": "zmsIDdn6", "note": "Compatible Sodium 0.8.12" },
         { "slug": "vmp-fabric", "mod_id": "vmp", "name": "Very Many Players", "version": "0.2.0+beta.7.228", "note": "Optimisations de foule côté client" },
         { "slug": "particle-core", "mod_id": "particle_core", "name": "Particle Core", "version": "0.3.2+1.21.11", "note": "Rendu des particules" },
         { "slug": "ixeris", "mod_id": "ixeris", "name": "Ixeris", "version": "4.7.1+1.21.11", "note": "Latence souris/clavier" },
@@ -25,7 +26,7 @@
         { "slug": "structure-layout-optimizer", "mod_id": "structure_layout_optimizer", "name": "Structure Layout Optimizer", "version": "1.1.7+1.21.11" },
         { "slug": "faster-shadow-mapper", "mod_id": "fastershadowmapper", "name": "Faster Shadow Mapper", "version": "1.0.2+1.21.11" },
         { "slug": "spark", "mod_id": "spark", "name": "spark", "version": "1.10.170", "note": "Profilage FPS (/sparkc)" },
-        { "slug": "modernfix", "mod_id": "modernfix", "name": "ModernFix", "provider": "curseforge", "note": "Optimisations du chargement et du démarrage (CurseForge)" }
+        { "slug": "modernfix-mvus", "mod_id": "modernfix", "name": "ModernFix-mVUS", "version": "5.26.3-build.2", "version_id": "QrRIY2rV", "note": "Fork Fabric 1.21.11 de ModernFix (l'amont n'a pas de build Fabric 1.21.11)" }
       ],
       "optional": [
         { "slug": "cull-fewer-leaves", "mod_id": "cull-fewer-leaves", "name": "Cull Fewer Leaves", "version": "1.1.2+1.21.11", "conflicts": ["moreculling"], "note": "Incompatible avec More Culling (le mod déclare breaks: moreculling *) — choisir l'un ou l'autre" },
@@ -34,7 +35,7 @@
         { "slug": "threadtweak", "mod_id": "threadtweak", "name": "ThreadTweak", "version": "0.1.8+mc1.21.11" },
         { "slug": "continuity", "mod_id": "continuity", "name": "Continuity", "version": "3.0.1-beta.1+1.21.11", "note": "Textures connectées" },
         { "slug": "3dskinlayers", "mod_id": "skinlayers3d", "name": "3D Skin Layers", "version": "1.12.0+mc1.21.11", "note": "Calques de peau 3D" },
-        { "slug": "voxy", "mod_id": "voxy", "name": "Voxy", "version": "0.2.16-beta", "version_id": "H3w2nVdU", "pins": { "sodium": "NFkjnzWE", "sodium-extra": "zmsIDdn6" }, "note": "LoD extrême (OpenGL 4.6) — compatible Vulkan via XalVulkan (rendu OpenGL interne). Impose Sodium 0.8.12 et Sodium Extra 0.9.1 ; exige Fabric Loader 0.20.1+." }
+        { "slug": "voxy", "mod_id": "voxy", "name": "Voxy", "version": "0.2.16-beta", "version_id": "H3w2nVdU", "note": "LoD extrême (OpenGL 4.6) — pas encore compatible avec le Vulkan natif (déplacé dans mods-disabled) ; Voxy-Vulkan en cours de portage." }
       ],
       "experimental": [
         { "slug": "c2me-fabric", "mod_id": "c2me", "name": "C2ME", "version": "0.4.0-alpha.0.28+1.21.11", "min_java": 25, "note": "Alpha : génération de chunks parallèle (exige Java 25 : bascule automatique)" },
@@ -44,8 +45,11 @@
     {
       "key": "vulkan-shaders",
       "label": "Vulkan + Shaders",
-      "description": "Comme Performance (Vulkan) mais avec Iris : la frame OpenGL (shaderpacks compris) est composée vers la swapchain Vulkan de XalVulkan.",
+      "description": "Vulkan + Shaders : Iris + rendu Vulkan natif (en cours de développement).",
       "compose": true,
+      "native_vulkan": false,
+      "disabled": true,
+      "disabled_reason": "Iris Vulkan est en cours de développement — bientôt disponible.",
       "warning": "Composition GL → Vulkan 1:1 + Iris : perte de FPS attendue (environ 30 à 50 % vs OpenGL natif). À réserver aux shaderpacks.",
       "extends": "vulkan",
       "required": [
