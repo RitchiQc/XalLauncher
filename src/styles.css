@@ -304,6 +304,8 @@
 .perf-entry-note{grid-column:1/-1;color:var(--muted);font-size:9px;line-height:1.5}
 .perf-badge{flex-shrink:0;padding:3px 7px;border-radius:6px;background:var(--panel-2);color:var(--muted);font-size:8px;font-weight:600;letter-spacing:.3px;white-space:nowrap}
 .perf-badge.ok{background:#39b88a18;color:#39b88a}
+.perf-badge.bad{background:#ef444418;color:#ef4444}
+.perf-badge.warn{background:#f59e0b18;color:#f59e0b}
 .perf-provider{padding:2px 6px;border-radius:5px;background:#f59e0b18;color:#f59e0b;font-size:8px;font-weight:600;letter-spacing:.2px}
 .perf-local{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .perf-local .button{padding:7px 11px;font-size:10px}

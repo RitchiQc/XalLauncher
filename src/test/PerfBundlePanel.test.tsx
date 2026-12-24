@@ -5,6 +5,8 @@ import type { PerfBundleConvertReport, PerfBundleInfo, ProgressEvent } from "@/t
 
 const mocks = vi.hoisted(() => ({
   perfBundleInfo: vi.fn(),
+  scanPerfMods: vi.fn(),
+  restoreCompatibleMods: vi.fn(),
   convertInstanceToPerf: vi.fn(),
   openPerfLocalDir: vi.fn(),
   setPerfSelection: vi.fn(),
@@ -16,6 +18,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({
   api: {
     perfBundleInfo: mocks.perfBundleInfo,
+    scanPerfMods: mocks.scanPerfMods,
+    restoreCompatibleMods: mocks.restoreCompatibleMods,
     convertInstanceToPerf: mocks.convertInstanceToPerf,
     openPerfLocalDir: mocks.openPerfLocalDir,
     setPerfSelection: mocks.setPerfSelection,
@@ -118,6 +122,8 @@ describe("PerfBundlePanel", () => {
     vi.clearAllMocks();
     mocks.perfBundleInfo.mockResolvedValue(makeInfo());
     mocks.perform.mockImplementation(async (action: () => Promise<unknown>) => action());
+    mocks.scanPerfMods.mockResolvedValue([]);
+    mocks.restoreCompatibleMods.mockResolvedValue([]);
     mocks.convertInstanceToPerf.mockResolvedValue(makeReport());
     mocks.setPerfSelection.mockResolvedValue(undefined);
     mocks.listen.mockResolvedValue(() => undefined);
@@ -132,6 +138,25 @@ describe("PerfBundlePanel", () => {
 
     expect(screen.getByText("GitHub · RitchiQc/XalVulkan")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /^Voxy/ })).toBeInTheDocument();
+  });
+
+  it("scanne les mods et restaure les compatibles", async () => {
+    mocks.scanPerfMods.mockResolvedValue([
+      { fileName: "voicechat.jar", modId: "voicechat", version: "2.6.27", verdict: "compatible", reason: "", evidence: [] },
+      { fileName: "resourcify.jar", modId: "resourcify", version: "1.8.7", verdict: "incompatible", reason: "Références OpenGL dans le code de rendu", evidence: ["pkg/Renderer.class [GlTexture]"] },
+      { fileName: "malilib.jar", modId: "malilib", version: "0.27.20", verdict: "exception", reason: "Mod du pack XalPackPerf (autorisé)", evidence: [] },
+    ]);
+    mocks.restoreCompatibleMods.mockResolvedValue(["voicechat.jar"]);
+    render(<PerfBundlePanel instanceId="instance-1" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Analyser les mods" }));
+    expect(await screen.findByText("Incompatible")).toBeInTheDocument();
+    expect(screen.getByText(/Références OpenGL dans le code de rendu/)).toBeInTheDocument();
+    expect(screen.queryByText("Compatible")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Restaurer les mods compatibles" }));
+    expect(await screen.findByText(/Mods restaurés dans mods\/ : voicechat.jar/)).toBeInTheDocument();
+    expect(mocks.restoreCompatibleMods).toHaveBeenCalledWith("instance-1");
   });
 
   it("convertit sans dupliquer par défaut puis affiche le rapport et recharge l’état", async () => {

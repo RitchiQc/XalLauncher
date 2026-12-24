@@ -8,6 +8,7 @@ use crate::download::{download_file_with_checksum, Checksum};
 use crate::error::{AppError, Result};
 use crate::github;
 use crate::graphics;
+use crate::mod_scan::{self, ModScanResult};
 use crate::models::{GraphicsMode, Instance, InstanceInput, Loader, ProgressEvent};
 use crate::providers::{curseforge, modrinth};
 use serde::{Deserialize, Serialize};
@@ -1744,10 +1745,21 @@ fn disable_jars(game_dir: &Path, files: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// IDs de mods autorisés pour un profil PerfPack (mods du manifeste + jars locaux) et IDs bloqués.
-fn profile_allowed_ids(bundle: &Bundle, profile: &str) -> (HashSet<String>, HashSet<String>) {
-    let mut allowed = HashSet::new();
-    let mut blocked = HashSet::new();
+/// IDs jamais chargés sur un profil Vulkan (indépendamment du scan de jars).
+fn profile_blocked_ids(bundle: &Bundle, profile: &str) -> HashSet<String> {
+    let mut blocked: HashSet<String> = ["voxy", "distanthorizons"]
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    if profile_native_vulkan(bundle, profile) {
+        blocked.insert("iris".to_string());
+    }
+    blocked
+}
+
+/// IDs fournis par le pack (manifeste du profil + jars locaux Xaltar) : jamais mis en quarantaine.
+fn profile_pack_ids(bundle: &Bundle, profile: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
     if let Ok(flat) = flatten(bundle, profile) {
         for entry in flat
             .required
@@ -1756,51 +1768,166 @@ fn profile_allowed_ids(bundle: &Bundle, profile: &str) -> (HashSet<String>, Hash
             .chain(flat.experimental.iter())
         {
             let id = if entry.mod_id.is_empty() {
-                entry.slug.clone()
+                &entry.slug
             } else {
-                entry.mod_id.clone()
+                &entry.mod_id
             };
-            allowed.insert(id.to_ascii_lowercase());
+            ids.insert(id.to_ascii_lowercase());
+            ids.insert(entry.slug.to_ascii_lowercase());
         }
     }
     for module in &bundle.local {
-        allowed.insert(module.id.to_ascii_lowercase());
+        ids.insert(module.id.to_ascii_lowercase());
     }
-    allowed.insert("xallib".to_string());
-    if profile_native_vulkan(bundle, profile) {
-        for id in ["iris", "voxy"] {
-            allowed.remove(id);
-            blocked.insert(id.to_string());
-        }
-    } else {
-        blocked.insert("voxy".to_string());
-    }
-    (allowed, blocked)
+    ids.insert("xallib".to_string());
+    ids
 }
 
-/// Allowlist stricte PerfPack : tout jar hors manifeste (ou bloqué pour ce profil) part dans
-/// `mods-disabled/` (réversible, jamais supprimé).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuarantineEntry {
+    file: String,
+    mod_id: String,
+    reason: String,
+    evidence: Vec<String>,
+}
+
+fn write_quarantine_manifest(game_dir: &Path, entries: &[QuarantineEntry]) {
+    if entries.is_empty() {
+        return;
+    }
+    let disabled_dir = game_dir.join("mods-disabled");
+    if fs::create_dir_all(&disabled_dir).is_err() {
+        return;
+    }
+    let path = disabled_dir.join("xal-quarantine.json");
+    let mut existing: Vec<QuarantineEntry> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    for entry in entries {
+        existing.retain(|item| item.file != entry.file);
+        existing.push(entry.clone());
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&existing) {
+        let _ = fs::write(path, json);
+    }
+}
+
+/// Scan réel des jars du dossier `mods/` avec le statut ajusté au profil :
+/// bloqués, exceptions du pack, avertissements ou incompatibles.
+pub(crate) fn scan_mods_for_profile(game_dir: &Path, profile: &str) -> Vec<ModScanResult> {
+    let Ok(bundle) = bundle() else {
+        return Vec::new();
+    };
+    let blocked = profile_blocked_ids(&bundle, profile);
+    let pack = profile_pack_ids(&bundle, profile);
+    mod_scan::scan_mods(game_dir)
+        .into_iter()
+        .map(|scan| {
+            let id = scan.mod_id.to_ascii_lowercase();
+            if blocked.contains(&id) {
+                scan.to_result("blocked".to_string(), format!("Bloqué sur le profil {profile}"))
+            } else if pack.contains(&id) && scan.verdict != "compatible" {
+                scan.to_result(
+                    "exception".to_string(),
+                    "Mod du pack XalPackPerf (autorisé)".to_string(),
+                )
+            } else {
+                scan.to_result(scan.verdict.clone(), scan.reason.clone())
+            }
+        })
+        .collect()
+}
+
+/// Quarantaine par preuves : seuls les mods bloqués pour le profil ou détectés
+/// incompatibles par le scan (hors mods du pack) partent dans `mods-disabled/`,
+/// avec fermeture sur les dépendances obligatoires. Réversible, jamais supprimé.
 fn quarantine_incompatible(game_dir: &Path, profile: &str) -> Vec<String> {
     let Ok(bundle) = bundle() else {
         return Vec::new();
     };
-    let (allowed, blocked) = profile_allowed_ids(&bundle, profile);
-    let mut files: Vec<String> = Vec::new();
-    for jar in graphics::read_mod_jars(game_dir) {
-        let allowed_jar = !jar.mods.is_empty()
-            && jar.mods.iter().all(|module| {
-                let id = module.id.to_ascii_lowercase();
-                !blocked.contains(&id) && allowed.contains(&id)
-            });
-        if !allowed_jar && !files.contains(&jar.file_name) {
-            files.push(jar.file_name);
+    let scans = mod_scan::scan_mods(game_dir);
+    if scans.is_empty() {
+        return Vec::new();
+    }
+    let blocked = profile_blocked_ids(&bundle, profile);
+    let pack = profile_pack_ids(&bundle, profile);
+    let mut moved_ids: HashSet<String> = HashSet::new();
+    let mut reasons: HashMap<String, QuarantineEntry> = HashMap::new();
+    for scan in &scans {
+        let id = scan.mod_id.to_ascii_lowercase();
+        if blocked.contains(&id) {
+            moved_ids.insert(id.clone());
+            reasons.insert(
+                id,
+                QuarantineEntry {
+                    file: scan.file_name.clone(),
+                    mod_id: scan.mod_id.clone(),
+                    reason: format!("Bloqué sur le profil {profile}"),
+                    evidence: scan.evidence.clone(),
+                },
+            );
+        } else if !pack.contains(&id) && scan.verdict == "incompatible" {
+            moved_ids.insert(id.clone());
+            reasons.insert(
+                id,
+                QuarantineEntry {
+                    file: scan.file_name.clone(),
+                    mod_id: scan.mod_id.clone(),
+                    reason: scan.reason.clone(),
+                    evidence: scan.evidence.clone(),
+                },
+            );
         }
     }
-    if files.is_empty() {
-        return files;
+    if moved_ids.is_empty() {
+        return Vec::new();
     }
+    loop {
+        let mut changed = false;
+        for scan in &scans {
+            let id = scan.mod_id.to_ascii_lowercase();
+            if moved_ids.contains(&id) {
+                continue;
+            }
+            if let Some(dep) = scan.depends.iter().find(|dep| moved_ids.contains(*dep)) {
+                moved_ids.insert(id.clone());
+                reasons.insert(
+                    id,
+                    QuarantineEntry {
+                        file: scan.file_name.clone(),
+                        mod_id: scan.mod_id.clone(),
+                        reason: format!("Dépend de {dep}, écarté aussi"),
+                        evidence: Vec::new(),
+                    },
+                );
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let files: Vec<String> = scans
+        .iter()
+        .filter(|scan| moved_ids.contains(&scan.mod_id.to_ascii_lowercase()))
+        .map(|scan| scan.file_name.clone())
+        .collect();
+    let entries: Vec<QuarantineEntry> = reasons.into_values().collect();
     match disable_jars(game_dir, &files) {
-        Ok(()) => files,
+        Ok(()) => {
+            write_quarantine_manifest(game_dir, &entries);
+            for entry in &entries {
+                tracing::info!(
+                    "XalPackPerf ({profile}) : {} écarté — {} ({})",
+                    entry.file,
+                    entry.reason,
+                    entry.evidence.join("; ")
+                );
+            }
+            files
+        }
         Err(error) => {
             tracing::warn!("Quarantaine des mods ignorée : {error}");
             Vec::new()
@@ -1808,7 +1935,123 @@ fn quarantine_incompatible(game_dir: &Path, profile: &str) -> Vec<String> {
     }
 }
 
-/// Applique l'allowlist du profil PerfPack avant lancement (mods incompatibles déplacés).
+/// Remet dans `mods/` les jars de `mods-disabled/` compatibles avec le profil
+/// (scan non incompatible ou mod du pack, hors bloqués) dont les dépendances
+/// obligatoires sont présentes ou restaurées ensemble.
+fn restore_compatible(game_dir: &Path, profile: &str) -> Vec<String> {
+    let Ok(bundle) = bundle() else {
+        return Vec::new();
+    };
+    let blocked = profile_blocked_ids(&bundle, profile);
+    let pack = profile_pack_ids(&bundle, profile);
+    let disabled_dir = game_dir.join("mods-disabled");
+    let mods_dir = game_dir.join("mods");
+    let Ok(entries) = fs::read_dir(&disabled_dir) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(String, mod_scan::ScannedJar)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.to_ascii_lowercase().ends_with(".jar") {
+                return None;
+            }
+            let scan = mod_scan::scan_jar_at(&entry.path(), name.clone())?;
+            let id = scan.mod_id.to_ascii_lowercase();
+            if blocked.contains(&id) {
+                return None;
+            }
+            let allowed = pack.contains(&id) || scan.verdict != "incompatible";
+            allowed.then_some((name, scan))
+        })
+        .collect();
+    candidates.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+    let mut available: HashSet<String> = mod_scan::scan_mods(game_dir)
+        .into_iter()
+        .map(|scan| scan.mod_id.to_ascii_lowercase())
+        .collect();
+    loop {
+        let candidate_ids: HashSet<String> = candidates
+            .iter()
+            .map(|(_, scan)| scan.mod_id.to_ascii_lowercase())
+            .collect();
+        let fabric_api_present = available.contains("fabric-api")
+            || candidate_ids.contains("fabric-api");
+        let mut changed = false;
+        candidates.retain(|(_, scan)| {
+            let present = scan.depends.iter().all(|dep| {
+                available.contains(dep)
+                    || candidate_ids.contains(dep)
+                    || (fabric_api_present && dep.starts_with("fabric-"))
+            });
+            if !present {
+                changed = true;
+            }
+            present
+        });
+        if !changed {
+            break;
+        }
+    }
+    let mut restored = Vec::new();
+    let _ = fs::create_dir_all(&mods_dir);
+    for (name, scan) in candidates {
+        let source = disabled_dir.join(&name);
+        let destination = mods_dir.join(&name);
+        if destination.exists() {
+            continue;
+        }
+        let moved = fs::rename(&source, &destination).is_ok()
+            || (fs::copy(&source, &destination).is_ok() && fs::remove_file(&source).is_ok());
+        if moved {
+            available.insert(scan.mod_id.to_ascii_lowercase());
+            restored.push(name);
+        }
+    }
+    if !restored.is_empty() {
+        let manifest = disabled_dir.join("xal-quarantine.json");
+        if let Ok(raw) = fs::read_to_string(&manifest) {
+            if let Ok(mut entries) = serde_json::from_str::<Vec<QuarantineEntry>>(&raw) {
+                entries.retain(|entry| !restored.contains(&entry.file));
+                if let Ok(json) = serde_json::to_vec_pretty(&entries) {
+                    let _ = fs::write(&manifest, json);
+                }
+            }
+        }
+    }
+    restored
+}
+
+#[tauri::command]
+pub fn scan_perf_mods(
+    id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<ModScanResult>> {
+    let instance = state.store.instance(&id)?;
+    let profile = instance.perf_profile.as_deref().unwrap_or("vulkan");
+    let game_dir = state.store.game_dir(&id);
+    Ok(scan_mods_for_profile(&game_dir, profile))
+}
+
+#[tauri::command]
+pub fn restore_compatible_mods(
+    id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<String>> {
+    let instance = state.store.instance(&id)?;
+    let profile = instance.perf_profile.as_deref().unwrap_or("vulkan");
+    let game_dir = state.store.game_dir(&id);
+    let restored = restore_compatible(&game_dir, profile);
+    if !restored.is_empty() {
+        tracing::info!(
+            "XalPackPerf ({profile}) : mods restaurés : {}",
+            restored.join(", ")
+        );
+    }
+    Ok(restored)
+}
+
+/// Applique la quarantaine par preuves du profil PerfPack avant lancement.
 pub(crate) fn enforce_perf_compatibility(instance: &Instance, game_dir: &Path) -> Vec<String> {
     let Some(profile) = instance.perf_profile.as_deref() else {
         return Vec::new();
@@ -2112,7 +2355,8 @@ mod tests {
         excluded_jar_files,
         filter_excluded, find_local_jar, flatten, is_installed, jar_requirements, local_dir,
         matches_local_jar, pack_mod_ids, pinned_mods, profile_native_vulkan, quarantine_incompatible,
-        requirement_bound, sanitize_optional, select_entries, selection_overrides, version_at_least,
+        restore_compatible, requirement_bound, sanitize_optional, scan_mods_for_profile,
+        select_entries, selection_overrides, version_at_least,
         version_matches,
         version_parts, Entry, PackRequirements,
     };
@@ -2150,6 +2394,32 @@ mod tests {
         zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
             .unwrap();
         zip.write_all(body.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+
+    /// Jar synthétique avec une classe dont le pool de constantes contient `utf8`.
+    fn write_mod_jar_with_class(
+        path: &std::path::Path,
+        body: &str,
+        class_path: &str,
+        utf8: &str,
+    ) {
+        use std::io::Write;
+        let writer = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(writer);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(body.as_bytes()).unwrap();
+        let mut class = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 65];
+        class.extend_from_slice(&3u16.to_be_bytes());
+        class.push(1);
+        class.extend_from_slice(&(utf8.len() as u16).to_be_bytes());
+        class.extend_from_slice(utf8.as_bytes());
+        class.push(7);
+        class.extend_from_slice(&1u16.to_be_bytes());
+        zip.start_file(class_path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&class).unwrap();
         zip.finish().unwrap();
     }
 
@@ -2695,17 +2965,21 @@ mod tests {
     }
 
     #[test]
-    fn quarantine_keeps_pack_mods_and_moves_iris_voxy_and_unknown() {
+    fn quarantine_scans_gl_usage_and_keeps_compatible_mods() {
         let directory = tempfile::tempdir().unwrap();
         let mods = directory.path().join("mods");
         std::fs::create_dir_all(&mods).unwrap();
-        write_mod_jar(
+        write_mod_jar_with_class(
             &mods.join("sodium-fabric-0.8.12.jar"),
             r#"{"schemaVersion":1,"id":"sodium","version":"0.8.12+mc1.21.11"}"#,
+            "net/caffeinemc/Renderer.class",
+            "com/mojang/blaze3d/opengl/GlDevice",
         );
-        write_mod_jar(
+        write_mod_jar_with_class(
             &mods.join("xalvulkan-0.19.67+1.21.11.jar"),
             r#"{"schemaVersion":1,"id":"xalvulkan","version":"0.19.67+1.21.11"}"#,
+            "org/xaltar/xalvulkan/GlHook.class",
+            "org/lwjgl/opengl/GL11",
         );
         write_mod_jar(
             &mods.join("iris-1.10.8.jar"),
@@ -2716,20 +2990,115 @@ mod tests {
             r#"{"schemaVersion":1,"id":"voxy","version":"0.2.16-beta"}"#,
         );
         write_mod_jar(
-            &mods.join("unknown-mod-1.0.jar"),
-            r#"{"schemaVersion":1,"id":"unknownmod","version":"1.0.0"}"#,
+            &mods.join("voicechat-2.6.27.jar"),
+            r#"{"schemaVersion":1,"id":"voicechat","version":"2.6.27"}"#,
+        );
+        write_mod_jar_with_class(
+            &mods.join("single-gl-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"single-gl","version":"1.0.0"}"#,
+            "pkg/Tool.class",
+            "org/lwjgl/opengl/GL11",
+        );
+        write_mod_jar_with_class(
+            &mods.join("resourcify-like-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"resourcify-like","version":"1.0.0"}"#,
+            "pkg/Renderer.class",
+            "com/mojang/blaze3d/opengl/GlTexture",
+        );
+        write_mod_jar_with_class(
+            &mods.join("malilib-like-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"malilib-like","version":"1.0.0"}"#,
+            "pkg/RenderUtils.class",
+            "com/mojang/blaze3d/opengl/GlDevice",
+        );
+        write_mod_jar(
+            &mods.join("litematica-like-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"litematica-like","version":"1.0.0","depends":{"malilib-like":"*"}}"#,
         );
         let moved = quarantine_incompatible(directory.path(), "vulkan");
-        assert_eq!(moved.len(), 3);
-        assert!(mods.join("sodium-fabric-0.8.12.jar").is_file());
-        assert!(mods.join("xalvulkan-0.19.67+1.21.11.jar").is_file());
-        for name in [
+        assert_eq!(moved.len(), 5);
+        for kept in [
+            "sodium-fabric-0.8.12.jar",
+            "xalvulkan-0.19.67+1.21.11.jar",
+            "voicechat-2.6.27.jar",
+            "single-gl-1.0.jar",
+        ] {
+            assert!(mods.join(kept).is_file(), "{kept} doit rester chargé");
+        }
+        let disabled = directory.path().join("mods-disabled");
+        for moved_file in [
             "iris-1.10.8.jar",
             "voxy-0.2.16.jar",
-            "unknown-mod-1.0.jar",
+            "resourcify-like-1.0.jar",
+            "malilib-like-1.0.jar",
+            "litematica-like-1.0.jar",
         ] {
-            assert!(!mods.join(name).exists());
-            assert!(directory.path().join("mods-disabled").join(name).is_file());
+            assert!(!mods.join(moved_file).exists());
+            assert!(disabled.join(moved_file).is_file());
+        }
+        assert!(disabled.join("xal-quarantine.json").is_file());
+        let scans = scan_mods_for_profile(directory.path(), "vulkan");
+        assert_eq!(
+            scans.iter().find(|scan| scan.mod_id == "single-gl").unwrap().verdict,
+            "warning"
+        );
+        assert_eq!(
+            scans.iter().find(|scan| scan.mod_id == "voicechat").unwrap().verdict,
+            "compatible"
+        );
+    }
+
+    #[test]
+    fn restore_brings_back_compatible_disabled_mods_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        let disabled = directory.path().join("mods-disabled");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&disabled).unwrap();
+        write_mod_jar(
+            &mods.join("fabric-api-0.141.7.jar"),
+            r#"{"schemaVersion":1,"id":"fabric-api","version":"0.141.7"}"#,
+        );
+        write_mod_jar(
+            &mods.join("sodium-fabric-0.8.12.jar"),
+            r#"{"schemaVersion":1,"id":"sodium","version":"0.8.12+mc1.21.11"}"#,
+        );
+        write_mod_jar(
+            &disabled.join("voicechat-2.6.27.jar"),
+            r#"{"schemaVersion":1,"id":"voicechat","version":"2.6.27","depends":{"fabric-api":"*"}}"#,
+        );
+        write_mod_jar(
+            &disabled.join("krypton-0.2.10.jar"),
+            r#"{"schemaVersion":1,"id":"krypton","version":"0.2.10"}"#,
+        );
+        write_mod_jar(
+            &disabled.join("voxy-0.2.16.jar"),
+            r#"{"schemaVersion":1,"id":"voxy","version":"0.2.16-beta"}"#,
+        );
+        write_mod_jar_with_class(
+            &disabled.join("malilib-like-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"malilib-like","version":"1.0.0"}"#,
+            "pkg/RenderUtils.class",
+            "com/mojang/blaze3d/opengl/GlDevice",
+        );
+        write_mod_jar(
+            &disabled.join("litematica-like-1.0.jar"),
+            r#"{"schemaVersion":1,"id":"litematica-like","version":"1.0.0","depends":{"malilib-like":"*"}}"#,
+        );
+        let mut restored = restore_compatible(directory.path(), "vulkan");
+        restored.sort();
+        assert_eq!(
+            restored,
+            vec![
+                "krypton-0.2.10.jar".to_string(),
+                "voicechat-2.6.27.jar".to_string()
+            ]
+        );
+        assert!(mods.join("krypton-0.2.10.jar").is_file());
+        assert!(mods.join("voicechat-2.6.27.jar").is_file());
+        for still in ["voxy-0.2.16.jar", "malilib-like-1.0.jar", "litematica-like-1.0.jar"] {
+            assert!(disabled.join(still).is_file());
+            assert!(!mods.join(still).exists());
         }
     }
 }

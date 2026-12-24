@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { translateError } from "@/i18n/translate";
-import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcResolution, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport, PerfBundleCatalog, PerfBundleInfo, PerfBundleReport, PerfBundleConvertReport, PerformanceResolution } from "@/types";
+import type { Account, AppSettings, BackupEntry, ContentEntry, ContentProvider, CrashReport, CrossProviderMatch, CurseforgeKeyStatus, CurseforgePackPreflight, DiscordCompetitor, DiscordStatus, ExportOptions, ExportReport, GcResolution, GcScanReport, GraphicsDecision, ImportReport, ImportSummary, Instance, InstanceInput, LaunchResult, Loader, LoaderVersion, LoginMode, MinecraftVersion, ModpackInstallReport, ModrinthVersion, ModScanResult, PackContents, ProjectCategory, ProjectHit, SearchFilters, SearchIndex, ServerEntry, ServerStatus, StorageInfo, VerifyReport, HardwareInfo, ContentUpdateReport, ContentUpdateRequest, UpdateReport, PerfBundleCatalog, PerfBundleInfo, PerfBundleReport, PerfBundleConvertReport, PerformanceResolution } from "@/types";
 
 export const api = {
   settings: () => invoke<AppSettings>("get_settings"),
@@ -36,6 +36,8 @@ export const api = {
   performanceResolution: (id: string) => invoke<PerformanceResolution>("performance_resolution", { id }),
   perfBundleCatalog: () => invoke<PerfBundleCatalog>("perf_bundle_catalog"),
   perfBundleInfo: (id: string) => invoke<PerfBundleInfo>("perf_bundle_info", { id }),
+  scanPerfMods: (id: string) => invoke<ModScanResult[]>("scan_perf_mods", { id }),
+  restoreCompatibleMods: (id: string) => invoke<string[]>("restore_compatible_mods", { id }),
   setPerfSelection: (id: string, optional: string[], experimental: boolean) => invoke<void>("set_perf_selection", { id, optional, experimental }),
   installPerfBundle: (id: string, profile: string, optional: string[], experimental: boolean) => invoke<PerfBundleReport>("install_perf_bundle", { id, profile, optional, experimental }),
   convertInstanceToPerf: (id: string, profile: string, optional: string[], experimental: boolean, duplicate: boolean, backup: boolean) => invoke<PerfBundleConvertReport>("convert_instance_to_perf", { id, profile, optional, experimental, duplicate, backup }),

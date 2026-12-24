@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Cpu, Download, FolderOpen } from "lucide-react";
+import { Cpu, Download, FolderOpen, RotateCcw, Search } from "lucide-react";
 import { Button, ProgressBar, Toggle } from "@/components/UI";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { useLauncher } from "@/state/LauncherContext";
-import type { PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, PerfBundleRequirements, ProgressEvent } from "@/types";
+import type { ModScanResult, PerfBundleConvertReport, PerfBundleEntry, PerfBundleExcluded, PerfBundleInfo, PerfBundleProfile, PerfBundleRequirements, ProgressEvent } from "@/types";
 
 type Translate = ReturnType<typeof useI18n>["t"];
 
@@ -65,6 +65,8 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
   const [busy, setBusy] = useState(false);
   const [packProgress, setPackProgress] = useState<{ label: string; current: number; total: number }>();
   const [convertReport, setConvertReport] = useState<PerfBundleConvertReport | null>(null);
+  const [scanResults, setScanResults] = useState<ModScanResult[] | null>(null);
+  const [restoredFiles, setRestoredFiles] = useState<string[] | null>(null);
 
   const current: PerfBundleProfile | undefined = useMemo(
     () => info?.profiles.find((item) => item.key === profile),
@@ -163,6 +165,42 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     }
   }
 
+  async function scanMods() {
+    setBusy(true);
+    const result = await perform(() => api.scanPerfMods(instanceId));
+    setBusy(false);
+    if (result) setScanResults(result);
+  }
+
+  async function restoreMods() {
+    setBusy(true);
+    const result = await perform(() => api.restoreCompatibleMods(instanceId));
+    setBusy(false);
+    if (result) {
+      setRestoredFiles(result);
+      if (result.length) {
+        setScanResults(null);
+        void refreshInstances();
+        void loadInfo();
+      }
+    }
+  }
+
+  function verdictLabel(verdict: ModScanResult["verdict"]) {
+    switch (verdict) {
+      case "warning":
+        return t("perf.verdict.warning");
+      case "incompatible":
+        return t("perf.verdict.incompatible");
+      case "blocked":
+        return t("perf.verdict.blocked");
+      case "exception":
+        return t("perf.verdict.exception");
+      default:
+        return t("perf.verdict.compatible");
+    }
+  }
+
   if (!info) return null;
   const groups = {
     required: current?.entries.filter((entry) => entry.group === "required") ?? [],
@@ -170,6 +208,7 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
     experimental: current?.entries.filter((entry) => entry.group === "experimental") ?? [],
   };
   const needsCurseforge = !info.curseforgeReady && (current?.entries.some((entry) => entry.provider === "curseforge") ?? false);
+  const scanIssues = scanResults?.filter((item) => item.verdict !== "compatible") ?? [];
 
   return <section className="module-card enabled perf-panel">
     <header>
@@ -228,6 +267,22 @@ export function PerfBundlePanel({ instanceId }: { instanceId: string }) {
         t={t}
       /> : null}
       <ExcludedGroup title={t("perf.excluded")} excluded={info.excluded} t={t} />
+      <div className="perf-group">
+        <h4>{t("perf.scanTitle")}</h4>
+        <p className="muted">{t("perf.scanHint")}</p>
+        <div className="perf-actions">
+          <Button variant="secondary" disabled={busy} onClick={() => void scanMods()}><Search size={15} />{t("perf.scanAction")}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void restoreMods()}><RotateCcw size={15} />{t("perf.restoreAction")}</Button>
+        </div>
+        {scanResults ? (scanIssues.length ? <ul className="perf-list">
+          {scanIssues.map((item) => <li key={item.fileName}>
+            <span className="perf-entry-name">{item.modId}{item.version ? <small>{item.version}</small> : null}</span>
+            <span className={`perf-badge${item.verdict === "warning" ? " warn" : item.verdict === "exception" ? " ok" : " bad"}`}>{verdictLabel(item.verdict)}</span>
+            <span className="perf-entry-note">{item.reason}{item.evidence.length ? ` — ${item.evidence.slice(0, 2).join(" · ")}` : ""}</span>
+          </li>)}
+        </ul> : <p className="muted">{t("perf.scanAllOk")}</p>) : null}
+        {restoredFiles ? <p className="muted">{restoredFiles.length ? t("perf.restoredReport", { files: restoredFiles.join(", ") }) : t("perf.restoreNone")}</p> : null}
+      </div>
       <div className="perf-group">
         <h4>{t("perf.convert")}</h4>
         <Toggle checked={duplicate} disabled={busy} onChange={setDuplicate} label={t("perf.convertDuplicate")} hint={duplicate ? t("perf.convertDuplicateHint") : undefined} />

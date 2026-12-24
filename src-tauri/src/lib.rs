@@ -22,6 +22,7 @@ mod java;
 mod launch;
 mod loaders;
 mod models;
+mod mod_scan;
 mod modpacks;
 mod modules;
 mod options;
@@ -157,6 +158,8 @@ pub fn run() {
             modules::performance_resolution,
             perf_bundle::perf_bundle_catalog,
             perf_bundle::perf_bundle_info,
+            perf_bundle::scan_perf_mods,
+            perf_bundle::restore_compatible_mods,
             perf_bundle::set_perf_selection,
             perf_bundle::install_perf_bundle,
             perf_bundle::convert_instance_to_perf,

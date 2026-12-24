@@ -605,3 +605,12 @@ export interface PerfBundleConvertReport extends PerfBundleReport {
   disabledFiles: string[];
   backup: string | null;
 }
+
+export interface ModScanResult {
+  fileName: string;
+  modId: string;
+  version: string;
+  verdict: "compatible" | "warning" | "incompatible" | "blocked" | "exception";
+  reason: string;
+  evidence: string[];
+}
