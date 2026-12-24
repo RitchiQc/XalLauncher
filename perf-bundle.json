@@ -8,7 +8,7 @@
     {
       "key": "vulkan",
       "label": "Performance (Vulkan)",
-      "description": "Pack performance pour Minecraft 1.21.11 en Vulkan natif (XalVulkan Blaze3D + Sodium-Vulkan) : rendu 100% Vulkan, mods incompatibles déplacés automatiquement dans mods-disabled.",
+      "description": "Le plus rapide : rendu 100 % Vulkan natif (XalVulkan + Sodium-Vulkan), sans shaders. Les mods incompatibles sont désactivés automatiquement.",
       "compose": false,
       "native_vulkan": true,
       "required": [
@@ -45,11 +45,11 @@
     {
       "key": "vulkan-shaders",
       "label": "Vulkan + Shaders",
-      "description": "Vulkan + Shaders : Iris + rendu Vulkan natif (en cours de développement).",
+      "description": "Rendu Vulkan natif avec shaders Iris (shaderpacks).",
       "compose": true,
       "native_vulkan": false,
       "disabled": true,
-      "disabled_reason": "Iris Vulkan est en cours de développement — bientôt disponible.",
+      "disabled_reason": "Bientôt disponible — Iris Vulkan est en cours de développement.",
       "warning": "Composition GL → Vulkan 1:1 + Iris : perte de FPS attendue (environ 30 à 50 % vs OpenGL natif). À réserver aux shaderpacks.",
       "extends": "vulkan",
       "required": [
