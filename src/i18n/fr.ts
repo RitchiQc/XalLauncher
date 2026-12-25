@@ -503,7 +503,7 @@ export const fr = {
   "form.graphicsModeAuto": "Automatique (recommandé)",
   "form.graphicsModeVulkan": "Vulkan",
   "form.graphicsModeOpengl": "OpenGL",
-  "form.graphicsModeHint": "Auto active Vulkan sur Minecraft 26.2+ sauf si un mod exige OpenGL.",
+  "form.graphicsModeHint": "Auto active Vulkan sur Minecraft 26.2+, ou via XalVulkan sur 1.21.11–26.1 (XalPackPerf inclus), sauf si un mod exige OpenGL. OpenGL force le rendu OpenGL direct.",
 
   "errors.unexpected": "Une erreur inattendue est survenue",
   "errors.instanceNotFound": "Instance introuvable",

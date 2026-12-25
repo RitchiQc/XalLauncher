@@ -505,7 +505,7 @@ export const en: Record<MessageKey, string> = {
   "form.graphicsModeAuto": "Automatic (recommended)",
   "form.graphicsModeVulkan": "Vulkan",
   "form.graphicsModeOpengl": "OpenGL",
-  "form.graphicsModeHint": "Auto enables Vulkan on Minecraft 26.2+ unless a mod requires OpenGL.",
+  "form.graphicsModeHint": "Auto enables Vulkan on Minecraft 26.2+, or through XalVulkan on 1.21.11–26.1 (XalPackPerf included), unless a mod requires OpenGL. OpenGL forces direct OpenGL rendering.",
 
   "errors.unexpected": "An unexpected error occurred",
   "errors.instanceNotFound": "Instance not found",

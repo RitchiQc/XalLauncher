@@ -514,6 +514,19 @@ fn server_arguments(server: &str, quick_play: bool) -> Result<Vec<String>> {
     }
 }
 
+/// Mode effectif d'une instance : un XalPackPerf est Vulkan par nature, `Auto`
+/// y vaut donc `Vulkan` ; seul un `OpenGL` explicite sort du chemin Vulkan.
+pub(crate) fn effective_graphics_mode(
+    instance: &crate::models::Instance,
+) -> crate::models::GraphicsMode {
+    match instance.graphics_mode {
+        crate::models::GraphicsMode::Auto if instance.perf_profile.is_some() => {
+            crate::models::GraphicsMode::Vulkan
+        }
+        mode => mode,
+    }
+}
+
 /// XalVulkan n'active la composition GL → Vulkan que sur demande : en mode Vulkan
 /// sur 1.21.11–26.1, on ajoute `-Dxalvulkan.compose=auto` si le mod est installé et
 /// que l’utilisateur n’a pas déjà fixé ce drapeau. En mode `auto`, XalVulkan compose
@@ -545,13 +558,18 @@ pub(crate) fn xalvulkan_compose_flags(
 }
 
 /// Flags JVM du Vulkan natif XalVulkan pour les instances XalPackPerf (`vulkan`).
-/// Renvoie une liste vide si la version de Minecraft, le profil, la version de
-/// XalVulkan ou les mods installés ne permettent pas le chemin natif.
+/// Renvoie une liste vide si le mode effectif n'est pas Vulkan, ou si la version
+/// de Minecraft, le profil, la version de XalVulkan ou les mods installés ne
+/// permettent pas le chemin natif.
 pub(crate) fn xalvulkan_native_flags(
     instance: &crate::models::Instance,
+    mode: crate::models::GraphicsMode,
     game_dir: &Path,
     jvm: &[String],
 ) -> Vec<String> {
+    if mode != crate::models::GraphicsMode::Vulkan {
+        return Vec::new();
+    }
     if instance.version_id != "1.21.11" {
         return Vec::new();
     }
@@ -840,13 +858,14 @@ pub async fn launch_instance(
             .map_err(|error| AppError::new(format!("Arguments JVM invalides : {error}")))?;
         jvm.extend(custom);
     }
-    let native_flags = xalvulkan_native_flags(&instance, &game_dir, &jvm);
+    let graphics_mode = effective_graphics_mode(&instance);
+    let native_flags = xalvulkan_native_flags(&instance, graphics_mode, &game_dir, &jvm);
     let native_vulkan = !native_flags.is_empty();
     jvm.extend(native_flags);
     if !native_vulkan {
         let compose_flags = xalvulkan_compose_flags(
             &instance.version_id,
-            instance.graphics_mode,
+            graphics_mode,
             &game_dir,
             &jvm,
         );
@@ -854,7 +873,7 @@ pub async fn launch_instance(
     }
     if let Some(flag) = lwjgl_stack_flag(
         &instance.version_id,
-        instance.graphics_mode,
+        graphics_mode,
         &game_dir,
         &jvm,
     ) {
@@ -1357,10 +1376,10 @@ pub async fn read_instance_log(
 #[cfg(test)]
 mod tests {
     use super::{
-        ignore_game_jar, lwjgl_stack_flag, native_access_flag, needs_discord_hint,
-        quick_play_supported, rules_allow, server_arguments, substitute, validate_artifact_path,
-        xalvulkan_compose_flags, xalvulkan_native_flags, DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB,
-        VANILLA_MAIN_CLASS,
+        effective_graphics_mode, ignore_game_jar, lwjgl_stack_flag, native_access_flag,
+        needs_discord_hint, quick_play_supported, rules_allow, server_arguments, substitute,
+        validate_artifact_path, xalvulkan_compose_flags, xalvulkan_native_flags,
+        DISCORD_DETECTION_ARGUMENT, LWJGL_STACK_KIB, VANILLA_MAIN_CLASS,
     };
     use crate::models::GraphicsMode;
     use serde_json::json;
@@ -1538,6 +1557,45 @@ mod tests {
         .unwrap()
     }
 
+    fn perf_instance_with_mode(profile: &str, mode: &str) -> crate::models::Instance {
+        let mut instance = perf_instance(profile);
+        instance.graphics_mode = serde_json::from_value(json!(mode)).unwrap();
+        instance
+    }
+
+    #[test]
+    fn perf_pack_auto_is_vulkan_and_opengl_is_honoured() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        write_test_mod(
+            &mods,
+            "xalvulkan-0.19.72+1.21.11.jar",
+            "xalvulkan",
+            "0.19.72+1.21.11",
+        );
+        write_test_mod(&mods, "sodium-0.8.12.jar", "sodium", "0.8.12+mc1.21.11");
+
+        // `Auto` sur un XalPackPerf vaut `Vulkan` : flags blaze natifs présents.
+        let auto = perf_instance_with_mode("vulkan", "auto");
+        let mode = effective_graphics_mode(&auto);
+        assert_eq!(mode, GraphicsMode::Vulkan);
+        assert!(!xalvulkan_native_flags(&auto, mode, directory.path(), &[]).is_empty());
+
+        // `OpenGL` explicite : aucun flag Vulkan/XalVulkan, aucun stack LWJGL.
+        let opengl = perf_instance_with_mode("vulkan", "opengl");
+        let mode = effective_graphics_mode(&opengl);
+        assert_eq!(mode, GraphicsMode::OpenGl);
+        assert!(xalvulkan_native_flags(&opengl, mode, directory.path(), &[]).is_empty());
+        assert!(xalvulkan_compose_flags("1.21.11", mode, directory.path(), &[]).is_empty());
+        assert_eq!(lwjgl_stack_flag("1.21.11", mode, directory.path(), &[]), None);
+
+        // Hors XalPackPerf, `Auto` reste `Auto`.
+        let mut plain = perf_instance_with_mode("vulkan", "auto");
+        plain.perf_profile = None;
+        assert_eq!(effective_graphics_mode(&plain), GraphicsMode::Auto);
+    }
+
     #[test]
     fn xalvulkan_native_flags_for_perf_pack() {
         let directory = tempfile::tempdir().unwrap();
@@ -1547,7 +1605,9 @@ mod tests {
         write_test_mod(&mods, "sodium-0.8.12.jar", "sodium", "0.8.12+mc1.21.11");
 
         let instance = perf_instance("vulkan");
-        let flags = xalvulkan_native_flags(&instance, directory.path(), &[]);
+        let mode = effective_graphics_mode(&instance);
+        assert_eq!(mode, GraphicsMode::Vulkan);
+        let flags = xalvulkan_native_flags(&instance, mode, directory.path(), &[]);
         assert_eq!(
             flags,
             vec![
@@ -1558,15 +1618,16 @@ mod tests {
         );
         let stacked = vec![format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}")];
         assert_eq!(
-            xalvulkan_native_flags(&instance, directory.path(), &stacked).len(),
+            xalvulkan_native_flags(&instance, mode, directory.path(), &stacked).len(),
             2
         );
         // Override manuel respecté.
         let manual = vec!["-Dxalvulkan.blaze=opengl".to_string()];
-        assert!(xalvulkan_native_flags(&instance, directory.path(), &manual).is_empty());
+        assert!(xalvulkan_native_flags(&instance, mode, directory.path(), &manual).is_empty());
         // Profil shaders désactivé / non natif.
         assert!(xalvulkan_native_flags(
             &perf_instance("vulkan-shaders"),
+            GraphicsMode::Vulkan,
             directory.path(),
             &[]
         )
@@ -1576,6 +1637,7 @@ mod tests {
                 perf_profile: None,
                 ..perf_instance("vulkan")
             },
+            GraphicsMode::Vulkan,
             directory.path(),
             &[]
         )
@@ -1590,8 +1652,8 @@ mod tests {
         write_test_mod(&mods, "xalvulkan-0.19.72+1.21.11.jar", "xalvulkan", "0.19.72+1.21.11");
         write_test_mod(&mods, "sodium-0.8.12.jar", "sodium", "0.8.12+mc1.21.11");
         let instance = perf_instance("vulkan");
-
-        let flags = xalvulkan_native_flags(&instance, directory.path(), &[]);
+        let mode = effective_graphics_mode(&instance);
+        let flags = xalvulkan_native_flags(&instance, mode, directory.path(), &[]);
         assert_eq!(
             flags,
             vec![
@@ -1608,7 +1670,7 @@ mod tests {
             "-Dxalvulkan.blaze.devicebuffers=0".to_string(),
             "-Dxalvulkan.blaze.slots=2".to_string(),
         ];
-        let flags = xalvulkan_native_flags(&instance, directory.path(), &manual);
+        let flags = xalvulkan_native_flags(&instance, mode, directory.path(), &manual);
         assert!(!flags.iter().any(|flag| flag.contains("devicebuffers")));
         assert!(!flags.iter().any(|flag| flag.contains("slots=")));
         assert!(flags.iter().any(|flag| flag == "-Dxalvulkan.blaze=vulkan"));
@@ -1622,22 +1684,23 @@ mod tests {
         write_test_mod(&mods, "xalvulkan-old.jar", "xalvulkan", "0.19.65+1.21.11");
         write_test_mod(&mods, "sodium.jar", "sodium", "0.8.12+mc1.21.11");
         let instance = perf_instance("vulkan");
-        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        let mode = effective_graphics_mode(&instance);
+        assert!(xalvulkan_native_flags(&instance, mode, directory.path(), &[]).is_empty());
 
         // XalVulkan récent mais Sodium absent.
         fs::remove_file(mods.join("xalvulkan-old.jar")).unwrap();
         fs::remove_file(mods.join("sodium.jar")).unwrap();
         write_test_mod(&mods, "xalvulkan.jar", "xalvulkan", "0.19.67+1.21.11");
-        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        assert!(xalvulkan_native_flags(&instance, mode, directory.path(), &[]).is_empty());
         write_test_mod(&mods, "sodium.jar", "sodium", "0.8.12+mc1.21.11");
-        assert!(!xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        assert!(!xalvulkan_native_flags(&instance, mode, directory.path(), &[]).is_empty());
 
         // Iris ou Voxy installés : pas de natif.
         write_test_mod(&mods, "iris.jar", "iris", "1.10.8+mc1.21.11");
-        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        assert!(xalvulkan_native_flags(&instance, mode, directory.path(), &[]).is_empty());
         fs::remove_file(mods.join("iris.jar")).unwrap();
         write_test_mod(&mods, "voxy.jar", "voxy", "0.2.16-beta");
-        assert!(xalvulkan_native_flags(&instance, directory.path(), &[]).is_empty());
+        assert!(xalvulkan_native_flags(&instance, mode, directory.path(), &[]).is_empty());
     }
 
     #[test]
