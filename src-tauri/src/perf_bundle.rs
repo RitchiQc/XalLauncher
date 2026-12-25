@@ -710,6 +710,46 @@ fn local_dir(root: &Path, version_id: &str) -> String {
         .into()
 }
 
+/// Supprime du cache `local-mods/<version>/` les anciennes versions du même mod local
+/// (même préfixe et même cible Minecraft), en conservant le jar sélectionné.
+fn cleanup_old_local_jars(cache_dir: &Path, prefix: &str, version_id: &str, keep: &Path) {
+    let keep_name = keep.file_name().map(|name| name.to_string_lossy().to_string());
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if Some(&name) == keep_name.as_ref() {
+            continue;
+        }
+        if matches_local_jar(&name, prefix, version_id) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Purge les archives ZIP GitHub des anciens jars locaux (le jar extrait reste dans local-mods).
+fn cleanup_old_local_archives(root: &Path, prefix: &str) {
+    let dir = root.join("cache").join("github");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if lower.starts_with(prefix) && lower.ends_with(".zip") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn build_entries(flat: &Flat, index: Option<&(HashSet<String>, Vec<String>)>) -> Vec<BundleEntry> {
     let mut entries = Vec::new();
     for (group, list) in [
@@ -1121,22 +1161,26 @@ async fn ensure_local_jar(
     let prefix = local_prefix(module);
     let cache_dir = state.store.root().join("local-mods").join(version_id);
     let _ = fs::create_dir_all(&cache_dir);
-    if module.repo.trim().is_empty() {
-        return find_local_jar(&cache_dir, &prefix, version_id).ok_or_else(|| {
+    let selected = if module.repo.trim().is_empty() {
+        find_local_jar(&cache_dir, &prefix, version_id).ok_or_else(|| {
             AppError::new(format!(
                 "{} : déposez le jar dans {}",
                 module.name,
                 cache_dir.display()
             ))
-        });
-    }
-    match github_local_jar(state, module, &prefix, version_id, &cache_dir, app).await {
-        Ok(path) => Ok(path),
-        Err(error) => {
-            tracing::warn!("{} : GitHub indisponible ({error})", module.name);
-            find_local_jar(&cache_dir, &prefix, version_id).ok_or(error)
+        })?
+    } else {
+        match github_local_jar(state, module, &prefix, version_id, &cache_dir, app).await {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!("{} : GitHub indisponible ({error})", module.name);
+                find_local_jar(&cache_dir, &prefix, version_id).ok_or(error)?
+            }
         }
-    }
+    };
+    cleanup_old_local_jars(&cache_dir, &prefix, version_id, &selected);
+    cleanup_old_local_archives(state.store.root(), &prefix);
+    Ok(selected)
 }
 
 /// Retire de `mods-disabled/` les doublons d'un mod désormais installé dans `mods/`.
@@ -2351,6 +2395,7 @@ pub fn open_perf_local_dir(id: String, state: tauri::State<'_, crate::AppState>)
 mod tests {
     use super::{
         breaks_conflicts, bundle, check_requirements, cleanup_disabled_duplicates,
+        cleanup_old_local_archives, cleanup_old_local_jars,
         dedupe_pack_jars, disable_conflicting_entries, disable_jars, ensure_profile_enabled,
         excluded_jar_files,
         filter_excluded, find_local_jar, flatten, is_installed, jar_requirements, local_dir,
@@ -2658,6 +2703,49 @@ mod tests {
     fn local_dir_points_at_the_version_folder() {
         let path = local_dir(std::path::Path::new("C:/root"), "1.21.11");
         assert!(path.ends_with("local-mods\\1.21.11") || path.ends_with("local-mods/1.21.11"));
+    }
+
+    #[test]
+    fn cleanup_old_local_jars_keeps_selected_and_other_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("local-mods").join("1.21.11");
+        std::fs::create_dir_all(&cache).unwrap();
+        for name in [
+            "xalvulkan-0.19.68+1.21.11.jar",
+            "xalvulkan-0.19.70+1.21.11.jar",
+            "xalvulkan-0.19.71+1.21.11.jar",
+            "xalvulkan-0.19.72+1.21.11.jar",
+            "xalvulkan-0.19.72+26.1.jar",
+            "xaloptimizer-0.3.4+1.21.11.jar",
+            "notes.txt",
+        ] {
+            std::fs::write(cache.join(name), b"jar").unwrap();
+        }
+        let keep = cache.join("xalvulkan-0.19.72+1.21.11.jar");
+        cleanup_old_local_jars(&cache, "xalvulkan", "1.21.11", &keep);
+        for removed in [
+            "xalvulkan-0.19.68+1.21.11.jar",
+            "xalvulkan-0.19.70+1.21.11.jar",
+            "xalvulkan-0.19.71+1.21.11.jar",
+        ] {
+            assert!(!cache.join(removed).exists(), "{removed} doit etre supprime");
+        }
+        for kept in [
+            "xalvulkan-0.19.72+1.21.11.jar",
+            "xalvulkan-0.19.72+26.1.jar",
+            "xaloptimizer-0.3.4+1.21.11.jar",
+            "notes.txt",
+        ] {
+            assert!(cache.join(kept).is_file(), "{kept} doit etre conserve");
+        }
+
+        let github = directory.path().join("cache").join("github");
+        std::fs::create_dir_all(&github).unwrap();
+        std::fs::write(github.join("xalvulkan-v0.19.71.zip"), b"zip").unwrap();
+        std::fs::write(github.join("xaloptimizer-v0.3.4.zip"), b"zip").unwrap();
+        cleanup_old_local_archives(directory.path(), "xalvulkan");
+        assert!(!github.join("xalvulkan-v0.19.71.zip").exists());
+        assert!(github.join("xaloptimizer-v0.3.4.zip").is_file());
     }
 
     #[test]

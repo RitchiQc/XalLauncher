@@ -593,6 +593,20 @@ pub(crate) fn xalvulkan_native_flags(
         "-Dxalvulkan.blaze=vulkan".to_string(),
         "-Dxalvulkan.blaze.sodium".to_string(),
     ];
+    if crate::graphics::version_at_least_patch(&xalvulkan.version, 0, 19, 72) {
+        if !jvm
+            .iter()
+            .any(|argument| argument.starts_with("-Dxalvulkan.blaze.devicebuffers="))
+        {
+            flags.push("-Dxalvulkan.blaze.devicebuffers=1".to_string());
+        }
+        if !jvm
+            .iter()
+            .any(|argument| argument.starts_with("-Dxalvulkan.blaze.slots="))
+        {
+            flags.push("-Dxalvulkan.blaze.slots=3".to_string());
+        }
+    }
     if !jvm
         .iter()
         .any(|argument| argument.starts_with("-Dorg.lwjgl.system.stackSize="))
@@ -1566,6 +1580,38 @@ mod tests {
             &[]
         )
         .is_empty());
+    }
+
+    #[test]
+    fn xalvulkan_native_flags_enable_validated_perf_flags_on_0_19_72() {
+        let directory = tempfile::tempdir().unwrap();
+        let mods = directory.path().join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        write_test_mod(&mods, "xalvulkan-0.19.72+1.21.11.jar", "xalvulkan", "0.19.72+1.21.11");
+        write_test_mod(&mods, "sodium-0.8.12.jar", "sodium", "0.8.12+mc1.21.11");
+        let instance = perf_instance("vulkan");
+
+        let flags = xalvulkan_native_flags(&instance, directory.path(), &[]);
+        assert_eq!(
+            flags,
+            vec![
+                "-Dxalvulkan.blaze=vulkan".to_string(),
+                "-Dxalvulkan.blaze.sodium".to_string(),
+                "-Dxalvulkan.blaze.devicebuffers=1".to_string(),
+                "-Dxalvulkan.blaze.slots=3".to_string(),
+                format!("-Dorg.lwjgl.system.stackSize={LWJGL_STACK_KIB}"),
+            ]
+        );
+
+        // Override manuel respecté pour l'A/B.
+        let manual = vec![
+            "-Dxalvulkan.blaze.devicebuffers=0".to_string(),
+            "-Dxalvulkan.blaze.slots=2".to_string(),
+        ];
+        let flags = xalvulkan_native_flags(&instance, directory.path(), &manual);
+        assert!(!flags.iter().any(|flag| flag.contains("devicebuffers")));
+        assert!(!flags.iter().any(|flag| flag.contains("slots=")));
+        assert!(flags.iter().any(|flag| flag == "-Dxalvulkan.blaze=vulkan"));
     }
 
     #[test]
